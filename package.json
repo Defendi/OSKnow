@@ -1,0 +1,13 @@
+{
+  "name": "osknow",
+  "version": "0.1.0",
+  "description": "Plataforma open source de infraestrutura de conhecimento para humanos e agentes de IA (Open Source Knowledge)",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "test": "vitest run"
+  },
+  "license": "MIT"
+}

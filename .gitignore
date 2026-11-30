@@ -1,0 +1,29 @@
+# Ambientes virtuais e dependências locais
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+node_modules/
+dist/
+build/
+target/
+
+# Segredos, tokens e credenciais
+token_jira.txt
+*.token
+*.key
+*.secret
+.env
+.env.*
+!.env.example
+
+# IDEs e caches
+.idea/
+.vscode/
+*.swp
+.pytest_cache/
+.coverage
+.mypy_cache/
+.ruff_cache/

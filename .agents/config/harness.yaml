@@ -1,0 +1,29 @@
+harness:
+  version: 1
+
+project:
+  name: "OSKnow"
+  description: "Plataforma open source de infraestrutura de conhecimento para humanos e agentes de IA (Open Source Knowledge)"
+  language: "typescript"
+  language_version: ">=20"
+  framework: "React + Vite (Clipper/Web); Backend a definir na arquitetura"
+
+jira:
+  enabled: true
+  project_key: "OSK"
+  base_url: "https://mygotryx.atlassian.net"
+  user: "mygotryx@gmail.com"
+
+github:
+  repository: ""
+
+documentation:
+  root: docs
+
+quality_gates:
+  specification: true
+  architecture: true
+  implementation: true
+  testing: true
+  review: true
+  release: true
