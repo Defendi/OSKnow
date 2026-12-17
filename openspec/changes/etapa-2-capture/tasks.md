@@ -16,4 +16,4 @@
 
 - [x] 3.1 Estruturar container Docker `ingestion-workers` em Python com consumidor RabbitMQ idempotente, tratamento de retry/DLQ e propagação de `correlation_id`, validando com `pytest` e container RabbitMQ.
 - [x] 3.2 Implementar parsers seguros (anti-XXE e limite de descompressão) para `.enex` (multi-nota, anexos/imagens, tags, datas), `.pdf`, `.docx`/`.doc`, `.md`, `.txt` e `.html`, gravando conteúdo extraído e anexos na `Library` e validando falhas isoladas (PDF criptografado/corrompido) com fixtures em `pytest`.
-- [ ] 3.3 Executar teste ponta a ponta em runtime Docker cobrindo envio pelo `Clipper`, recaptura gerando `v2`, upload de lote misto (`.enex` + PDF válido + arquivo inválido) e preservação do original separado do processado.
+- [x] 3.3 Executar teste ponta a ponta em runtime Docker cobrindo envio pelo `Clipper`, recaptura gerando `v2`, upload de lote misto (`.enex` + PDF válido + arquivo inválido) e preservação do original separado do processado.
