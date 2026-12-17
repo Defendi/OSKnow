@@ -6,16 +6,33 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/osknow/osknow/services/gateway/internal/domain"
+	"github.com/osknow/osknow/services/gateway/internal/infrastructure"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
 )
 
 func TestGatewayHealth_OK(t *testing.T) {
-	router := NewRouter(map[string]health.DependencyCheck{
-		"postgres": func(ctx context.Context) error { return nil },
+	authSrv := httptest.NewServer(http.NotFoundHandler())
+	defer authSrv.Close()
+	coreSrv := httptest.NewServer(http.NotFoundHandler())
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks: map[string]health.DependencyCheck{
+			"postgres": func(ctx context.Context) error { return nil },
+		},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
 	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -32,12 +49,23 @@ func TestGatewayHealth_OK(t *testing.T) {
 	if resp.Service != "gateway" || resp.Status != health.StatusHealthy {
 		t.Errorf("resposta inesperada: %+v", resp)
 	}
+	if rec.Header().Get(HeaderCorrelationID) == "" {
+		t.Error("esperava X-Correlation-ID na resposta")
+	}
 }
 
 func TestGatewayHealth_FailClosed(t *testing.T) {
-	router := NewRouter(map[string]health.DependencyCheck{
-		"postgres": func(ctx context.Context) error { return errors.New("db down") },
+	router, err := NewRouter(RouterConfig{
+		HealthChecks: map[string]health.DependencyCheck{
+			"postgres": func(ctx context.Context) error { return errors.New("db down") },
+		},
+		AuthServiceURL:   "http://auth:8081",
+		CoreServiceURL:   "http://core:8082",
+		SessionValidator: infrastructure.NewAuthClient("http://auth:8081", time.Second),
 	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -58,5 +86,267 @@ func TestGatewayConfig_FailClosed(t *testing.T) {
 	_, err := config.LoadServiceConfig("gateway", []string{"DATABASE_URL", "AUTH_SERVICE_URL", "CORE_SERVICE_URL", "SESSION_SECRET"})
 	if err == nil {
 		t.Fatal("esperava falha fail-closed quando DATABASE_URL está ausente")
+	}
+}
+
+func TestGateway_PublicAuthProxy_PreservesRedirectAndCookies(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/google/login" {
+			t.Fatalf("path inesperado no auth: %s", r.URL.Path)
+		}
+		if r.Header.Get(HeaderUserID) != "" || r.Header.Get(HeaderTenantID) != "" {
+			t.Error("headers de identidade deveriam ter sido removidos no proxy /auth")
+		}
+		if r.Header.Get(HeaderCorrelationID) == "" {
+			t.Error("esperava X-Correlation-ID propagado ao auth")
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     "osknow_oauth_state",
+			Value:    "state-abc",
+			Path:     "/auth",
+			HttpOnly: true,
+		})
+		http.Redirect(w, r, "https://accounts.google.com/o/oauth2/v2/auth?state=state-abc", http.StatusFound)
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.NotFoundHandler())
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/auth/google/login?return_to=/workspaces", nil)
+	req.Header.Set(HeaderUserID, "spoofed-user")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("esperava 302 Found, obtido %d", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "https://accounts.google.com/") {
+		t.Errorf("Location não preservada: %q", loc)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "osknow_oauth_state" || cookies[0].Value != "state-abc" {
+		t.Errorf("Set-Cookie não preservado: %+v", cookies)
+	}
+}
+
+func TestGateway_ProtectedAPI_WithoutCookie_Returns401JSON(t *testing.T) {
+	coreCalled := false
+	authSrv := httptest.NewServer(http.NotFoundHandler())
+	defer authSrv.Close()
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coreCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if coreCalled {
+		t.Fatal("core não deveria ser chamado sem sessão válida")
+	}
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("esperava 401 Unauthorized, obtido %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Errorf("esperava Content-Type JSON, obtido %q", ct)
+	}
+}
+
+func TestGateway_HTMLNavigation_WithoutCookie_RedirectsWithSafeReturnTo(t *testing.T) {
+	authSrv := httptest.NewServer(http.NotFoundHandler())
+	defer authSrv.Close()
+	coreSrv := httptest.NewServer(http.NotFoundHandler())
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/workspaces/123?tab=docs", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound {
+		t.Fatalf("esperava 302 Found, obtido %d", rec.Code)
+	}
+	loc := rec.Header().Get("Location")
+	expected := "/login?return_to=%2Fworkspaces%2F123%3Ftab%3Ddocs"
+	if loc != expected {
+		t.Fatalf("esperava Location %q, obtido %q", expected, loc)
+	}
+}
+
+func TestGateway_SanitizeReturnTo_BlocksOpenRedirect(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{"/workspaces", "/workspaces"},
+		{"/docs/1?v=2", "/docs/1?v=2"},
+		{"//evil.com/phish", "/"},
+		{"https://evil.com", "/"},
+		{"/\\evil.com", "/"},
+		{"/ok\r\nSet-Cookie: a=b", "/"},
+		{"", "/"},
+	}
+
+	for _, tc := range cases {
+		if got := SanitizeReturnTo(tc.input); got != tc.want {
+			t.Errorf("SanitizeReturnTo(%q) = %q, esperava %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestGateway_AuthenticatedAPI_InjectsContextAndPreventsSpoofing(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/me" {
+			t.Fatalf("path inesperado no auth: %s", r.URL.Path)
+		}
+		cookie, err := r.Cookie(SessionCookieName)
+		if err != nil || cookie.Value != "sessao-valida-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+			User: domain.SessionUser{
+				ID:    "usr-autenticado-001",
+				Email: "maria@osknow.dev",
+				Name:  "Maria",
+			},
+			Workspace: &domain.SessionWorkspace{
+				ID:         "ws-autenticado-999",
+				Name:       "Workspace Maria",
+				Slug:       "maria",
+				IsPersonal: true,
+			},
+			ExpiresAt: time.Now().Add(time.Hour),
+		})
+	}))
+	defer authSrv.Close()
+
+	var (
+		gotUserID        string
+		gotTenantID      string
+		gotWorkspaceHdr  string
+		gotUserEmailHdr  string
+		gotCorrelationID string
+	)
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserID = r.Header.Get(HeaderUserID)
+		gotTenantID = r.Header.Get(HeaderTenantID)
+		gotWorkspaceHdr = r.Header.Get(HeaderWorkspaceID)
+		gotUserEmailHdr = r.Header.Get(HeaderUserEmail)
+		gotCorrelationID = r.Header.Get(HeaderCorrelationID)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sessao-valida-123"})
+	// Tentativa explícita de spoofing pelo cliente externo:
+	req.Header.Set(HeaderUserID, "hacker")
+	req.Header.Set(HeaderTenantID, "outro-tenant")
+	req.Header.Set(HeaderWorkspaceID, "outro-workspace")
+	req.Header.Set(HeaderUserEmail, "hacker@evil.com")
+	req.Header.Set(HeaderCorrelationID, "corr-client-1234")
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK, obtido %d (body: %s)", rec.Code, rec.Body.String())
+	}
+	if gotUserID != "usr-autenticado-001" {
+		t.Errorf("X-User-ID spoofing não bloqueado: obtido %q", gotUserID)
+	}
+	if gotTenantID != "ws-autenticado-999" {
+		t.Errorf("X-Tenant-ID spoofing não bloqueado: obtido %q", gotTenantID)
+	}
+	if gotWorkspaceHdr != "" {
+		t.Errorf("X-Workspace-ID deveria ter sido removido, obtido %q", gotWorkspaceHdr)
+	}
+	if gotUserEmailHdr != "" {
+		t.Errorf("X-User-Email deveria ter sido removido, obtido %q", gotUserEmailHdr)
+	}
+	if gotCorrelationID != "corr-client-1234" {
+		t.Errorf("X-Correlation-ID não propagado corretamente: %q", gotCorrelationID)
+	}
+	if rec.Header().Get(HeaderCorrelationID) != "corr-client-1234" {
+		t.Errorf("X-Correlation-ID ausente na resposta: %q", rec.Header().Get(HeaderCorrelationID))
+	}
+}
+
+func TestGateway_AuthServiceFailure_FailClosed(t *testing.T) {
+	coreCalled := false
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coreCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "qualquer-token"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if coreCalled {
+		t.Fatal("core não deveria ser chamado quando auth falha (fail-closed)")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("esperava 503 Service Unavailable em falha do auth, obtido %d", rec.Code)
 	}
 }

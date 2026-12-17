@@ -87,6 +87,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
       CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
+      WEB_BACKOFFICE_URL: ${WEB_BACKOFFICE_URL:-}
       SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
     ports:
       - "${GATEWAY_PORT:-8080}:8080"

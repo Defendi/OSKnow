@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
+	"github.com/osknow/osknow/services/gateway/internal/infrastructure"
 	"github.com/osknow/osknow/services/gateway/internal/presentation"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
@@ -32,9 +34,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	router := presentation.NewRouter(map[string]health.DependencyCheck{
-		"postgres": pgCheck,
+	authClient := infrastructure.NewAuthClient(cfg.Require("AUTH_SERVICE_URL"), 3*time.Second)
+
+	router, err := presentation.NewRouter(presentation.RouterConfig{
+		HealthChecks: map[string]health.DependencyCheck{
+			"postgres": pgCheck,
+		},
+		AuthServiceURL:   cfg.Require("AUTH_SERVICE_URL"),
+		CoreServiceURL:   cfg.Require("CORE_SERVICE_URL"),
+		WebBackofficeURL: os.Getenv("WEB_BACKOFFICE_URL"),
+		SessionValidator: authClient,
+		Logger:           logger,
 	})
+	if err != nil {
+		logger.Error("invalid gateway router configuration", "error", err)
+		os.Exit(1)
+	}
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
 		logger.Error("server exited with error", "error", err)
