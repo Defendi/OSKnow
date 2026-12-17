@@ -61,13 +61,16 @@ func main() {
 
 	wsRepo := infrastructure.NewPostgresWorkspaceRepository(pool)
 	kRepo := infrastructure.NewPostgresKnowledgeRepository(pool)
+	docRepo := infrastructure.NewPostgresDocumentRepository(pool)
 	tokens := infrastructure.NewSecureTokenGenerator()
 
 	wsSvc := application.NewWorkspaceService(wsRepo, tokens)
 	kSvc := application.NewKnowledgeService(wsRepo, kRepo)
+	docSvc := application.NewDocumentService(kSvc, docRepo)
 
 	wsHandler := presentation.NewWorkspaceHandler(wsSvc, logger)
 	kHandler := presentation.NewKnowledgeHandler(kSvc, logger)
+	docHandler := presentation.NewDocumentHandler(docSvc, logger)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
@@ -78,6 +81,7 @@ func main() {
 	router := presentation.NewRouter(checks, presentation.RouterHandlers{
 		Workspace: wsHandler,
 		Knowledge: kHandler,
+		Document:  docHandler,
 	}, logger)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {

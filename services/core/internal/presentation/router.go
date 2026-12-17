@@ -12,6 +12,7 @@ import (
 type RouterHandlers struct {
 	Workspace *WorkspaceHandler
 	Knowledge *KnowledgeHandler
+	Document  *DocumentHandler
 }
 
 // NewRouter configura as rotas HTTP do serviço core.
@@ -19,7 +20,7 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
 
-	if handlers.Workspace != nil || handlers.Knowledge != nil {
+	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil {
 		apiMux := http.NewServeMux()
 		if handlers.Workspace != nil {
 			apiMux.HandleFunc("GET /api/v1/workspaces", handlers.Workspace.ListWorkspaces)
@@ -50,6 +51,17 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/permissions", handlers.Knowledge.ListNotebookPermissions)
 			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/permissions", handlers.Knowledge.SetNotebookPermission)
 			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/permissions/{targetUserID}", handlers.Knowledge.RemoveNotebookPermission)
+		}
+		if handlers.Document != nil {
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/documents", handlers.Document.ListDocuments)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/documents", handlers.Document.CreateDocument)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}", handlers.Document.GetDocument)
+			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/documents/{documentID}", handlers.Document.UpdateDocument)
+			apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}/documents/{documentID}", handlers.Document.UpdateDocument)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions", handlers.Document.UpdateDocument)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}", handlers.Document.DeleteDocument)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions", handlers.Document.ListDocumentVersions)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions/{versionNumber}", handlers.Document.GetDocumentVersion)
 		}
 
 		rootMux.Handle("/api/", RequireUserContext(logger, apiMux))

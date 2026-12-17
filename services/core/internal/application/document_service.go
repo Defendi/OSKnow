@@ -1,0 +1,309 @@
+package application
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/osknow/osknow/services/core/internal/domain"
+)
+
+const maxDocumentTitleLen = 255
+
+// NotebookAccessResolver resolve o nível de acesso efetivo de um usuário em um Caderno.
+type NotebookAccessResolver interface {
+	ResolveNotebookAccess(ctx context.Context, workspaceID, userID, notebookID string) (string, error)
+}
+
+// CreateDocumentInput define os dados de entrada para criação de documento em v1.
+type CreateDocumentInput struct {
+	WorkspaceID   string
+	NotebookID    string
+	UserID        string
+	Title         string
+	Content       string
+	ContentFormat string
+	Origin        string
+	Categories    []string
+	Tags          []string
+}
+
+// UpdateDocumentInput define os dados de entrada para atualização versionada de documento.
+type UpdateDocumentInput struct {
+	WorkspaceID   string
+	DocumentID    string
+	UserID        string
+	BaseVersion   int
+	Title         string
+	Content       string
+	ContentFormat string
+	Origin        string
+	Categories    []string
+	Tags          *[]string
+}
+
+// DocumentService implementa os casos de uso de documentos e versionamento imutável.
+type DocumentService struct {
+	access  NotebookAccessResolver
+	docRepo domain.DocumentRepository
+}
+
+// NewDocumentService instancia o serviço de documentos.
+func NewDocumentService(access NotebookAccessResolver, docRepo domain.DocumentRepository) *DocumentService {
+	return &DocumentService{
+		access:  access,
+		docRepo: docRepo,
+	}
+}
+
+// ListDocuments lista documentos ativos de um caderno respeitando a permissão de leitura.
+func (s *DocumentService) ListDocuments(ctx context.Context, userID, workspaceID, notebookID string) ([]domain.Document, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(notebookID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	effectiveAccess, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, notebookID)
+	if err != nil {
+		return nil, err
+	}
+
+	docs, err := s.docRepo.ListDocumentsByNotebook(ctx, workspaceID, notebookID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range docs {
+		docs[i].EffectiveAccess = effectiveAccess
+	}
+	return docs, nil
+}
+
+// GetDocument retorna o documento atual se o usuário tiver acesso ao caderno.
+func (s *DocumentService) GetDocument(ctx context.Context, userID, workspaceID, documentID string) (*domain.Document, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, err
+	}
+
+	effectiveAccess, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID)
+	if err != nil {
+		return nil, err
+	}
+	doc.EffectiveAccess = effectiveAccess
+	return doc, nil
+}
+
+// CreateDocument cria um documento em v1 (exige permissão Leitura e Edição no caderno).
+func (s *DocumentService) CreateDocument(ctx context.Context, input CreateDocumentInput) (*domain.Document, error) {
+	if !IsValidUUID(input.UserID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(input.WorkspaceID) || !IsValidUUID(input.NotebookID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	trimmedTitle := strings.TrimSpace(input.Title)
+	if trimmedTitle == "" || len([]rune(trimmedTitle)) > maxDocumentTitleLen {
+		return nil, fmt.Errorf("%w: título do documento é obrigatório (máx %d caracteres)", domain.ErrValidation, maxDocumentTitleLen)
+	}
+
+	effectiveAccess, err := s.access.ResolveNotebookAccess(ctx, input.WorkspaceID, input.UserID, input.NotebookID)
+	if err != nil {
+		return nil, err
+	}
+	if !domain.HasWriteAccess(effectiveAccess) {
+		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária para criar documentos neste caderno", domain.ErrForbidden)
+	}
+
+	contentFormat := strings.TrimSpace(input.ContentFormat)
+	if contentFormat == "" {
+		contentFormat = "markdown"
+	}
+	origin := strings.TrimSpace(input.Origin)
+	if origin == "" {
+		origin = "manual"
+	}
+
+	doc, err := s.docRepo.CreateDocument(ctx, domain.CreateDocumentParams{
+		WorkspaceID:   input.WorkspaceID,
+		NotebookID:    input.NotebookID,
+		Title:         trimmedTitle,
+		Content:       input.Content,
+		ContentFormat: contentFormat,
+		Origin:        origin,
+		Categories:    normalizeStringSlice(input.Categories),
+		Tags:          normalizeStringSlice(input.Tags),
+		AuthorUserID:  input.UserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	doc.EffectiveAccess = effectiveAccess
+	return doc, nil
+}
+
+// UpdateDocument cria uma nova versão imutável validando base_version contra concorrência.
+func (s *DocumentService) UpdateDocument(ctx context.Context, input UpdateDocumentInput) (*domain.Document, error) {
+	if !IsValidUUID(input.UserID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(input.WorkspaceID) || !IsValidUUID(input.DocumentID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+	if input.BaseVersion < 1 {
+		return nil, fmt.Errorf("%w: base_version é obrigatório e deve ser >= 1", domain.ErrValidation)
+	}
+
+	trimmedTitle := strings.TrimSpace(input.Title)
+	if trimmedTitle == "" || len([]rune(trimmedTitle)) > maxDocumentTitleLen {
+		return nil, fmt.Errorf("%w: título do documento é obrigatório (máx %d caracteres)", domain.ErrValidation, maxDocumentTitleLen)
+	}
+
+	existing, err := s.docRepo.GetDocument(ctx, input.WorkspaceID, input.DocumentID)
+	if err != nil {
+		return nil, err
+	}
+
+	effectiveAccess, err := s.access.ResolveNotebookAccess(ctx, input.WorkspaceID, input.UserID, existing.NotebookID)
+	if err != nil {
+		return nil, err
+	}
+	if !domain.HasWriteAccess(effectiveAccess) {
+		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária para editar este documento", domain.ErrForbidden)
+	}
+
+	contentFormat := strings.TrimSpace(input.ContentFormat)
+	if contentFormat == "" {
+		contentFormat = existing.ContentFormat
+	}
+	origin := strings.TrimSpace(input.Origin)
+	if origin == "" {
+		origin = existing.Origin
+	}
+
+	var normalizedTags *[]string
+	if input.Tags != nil {
+		t := normalizeStringSlice(*input.Tags)
+		normalizedTags = &t
+	}
+
+	categories := existing.Categories
+	if input.Categories != nil {
+		categories = normalizeStringSlice(input.Categories)
+	}
+
+	doc, err := s.docRepo.UpdateDocumentVersion(ctx, domain.UpdateDocumentParams{
+		WorkspaceID:   input.WorkspaceID,
+		DocumentID:    input.DocumentID,
+		BaseVersion:   input.BaseVersion,
+		Title:         trimmedTitle,
+		Content:       input.Content,
+		ContentFormat: contentFormat,
+		Origin:        origin,
+		Categories:    categories,
+		Tags:          normalizedTags,
+		AuthorUserID:  input.UserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	doc.EffectiveAccess = effectiveAccess
+	return doc, nil
+}
+
+// DeleteDocument arquiva logicamente o documento preservando o histórico imutável de versões.
+func (s *DocumentService) DeleteDocument(ctx context.Context, userID, workspaceID, documentID string) error {
+	if !IsValidUUID(userID) {
+		return fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return err
+	}
+
+	effectiveAccess, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID)
+	if err != nil {
+		return err
+	}
+	if !domain.HasWriteAccess(effectiveAccess) {
+		return fmt.Errorf("%w: permissão Leitura e Edição necessária para excluir este documento", domain.ErrForbidden)
+	}
+
+	return s.docRepo.SoftDeleteDocument(ctx, workspaceID, documentID)
+}
+
+// ListDocumentVersions lista o histórico imutável de versões de um documento.
+func (s *DocumentService) ListDocumentVersions(ctx context.Context, userID, workspaceID, documentID string) ([]domain.DocumentVersion, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID); err != nil {
+		return nil, err
+	}
+
+	return s.docRepo.ListDocumentVersions(ctx, workspaceID, documentID)
+}
+
+// GetDocumentVersion retorna uma versão específica imutável de um documento.
+func (s *DocumentService) GetDocumentVersion(ctx context.Context, userID, workspaceID, documentID string, versionNumber int) (*domain.DocumentVersion, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+	if versionNumber < 1 {
+		return nil, fmt.Errorf("%w: número de versão inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID); err != nil {
+		return nil, err
+	}
+
+	return s.docRepo.GetDocumentVersion(ctx, workspaceID, documentID, versionNumber)
+}
+
+func normalizeStringSlice(items []string) []string {
+	if len(items) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
