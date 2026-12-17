@@ -94,7 +94,7 @@ func (s *stubWorkspaceService) AcceptInvitation(ctx context.Context, userID, raw
 func TestCoreHealth_OK(t *testing.T) {
 	router := NewRouter(map[string]health.DependencyCheck{
 		"postgres": func(ctx context.Context) error { return nil },
-	}, nil, nil)
+	}, RouterHandlers{}, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -116,7 +116,7 @@ func TestCoreHealth_OK(t *testing.T) {
 func TestCoreHealth_FailClosed(t *testing.T) {
 	router := NewRouter(map[string]health.DependencyCheck{
 		"postgres": func(ctx context.Context) error { return errors.New("db down") },
-	}, nil, nil)
+	}, RouterHandlers{}, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()
@@ -139,7 +139,7 @@ func TestCoreConfig_FailClosed(t *testing.T) {
 
 func TestCoreAPI_FailClosedUserContext(t *testing.T) {
 	handler := NewWorkspaceHandler(&stubWorkspaceService{}, nil)
-	router := NewRouter(nil, handler, nil)
+	router := NewRouter(nil, RouterHandlers{Workspace: handler}, nil)
 
 	// Sem X-User-ID -> 401
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
@@ -182,7 +182,7 @@ func TestCoreAPI_WorkspacesAndLastAdminHTTP(t *testing.T) {
 		},
 	}
 	handler := NewWorkspaceHandler(svc, nil)
-	router := NewRouter(nil, handler, nil)
+	router := NewRouter(nil, RouterHandlers{Workspace: handler}, nil)
 
 	// Criar workspace -> 201
 	reqCreate := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces", bytes.NewBufferString(`{"name":"Engenharia"}`))

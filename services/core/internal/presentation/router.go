@@ -8,21 +8,49 @@ import (
 	"github.com/osknow/osknow/services/shared/health"
 )
 
+// RouterHandlers agrupa os handlers de domínio registrados no roteador do core.
+type RouterHandlers struct {
+	Workspace *WorkspaceHandler
+	Knowledge *KnowledgeHandler
+}
+
 // NewRouter configura as rotas HTTP do serviço core.
-func NewRouter(checks map[string]health.DependencyCheck, handler *WorkspaceHandler, logger *slog.Logger) http.Handler {
+func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers, logger *slog.Logger) http.Handler {
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
 
-	if handler != nil {
+	if handlers.Workspace != nil || handlers.Knowledge != nil {
 		apiMux := http.NewServeMux()
-		apiMux.HandleFunc("GET /api/v1/workspaces", handler.ListWorkspaces)
-		apiMux.HandleFunc("POST /api/v1/workspaces", handler.CreateWorkspace)
-		apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}", handler.GetWorkspace)
-		apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/members", handler.ListMembers)
-		apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}/members/{memberUserID}", handler.UpdateMemberRole)
-		apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/members/{memberUserID}", handler.RemoveMember)
-		apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/invitations", handler.CreateInvitation)
-		apiMux.HandleFunc("POST /api/v1/invitations/accept", handler.AcceptInvitation)
+		if handlers.Workspace != nil {
+			apiMux.HandleFunc("GET /api/v1/workspaces", handlers.Workspace.ListWorkspaces)
+			apiMux.HandleFunc("POST /api/v1/workspaces", handlers.Workspace.CreateWorkspace)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}", handlers.Workspace.GetWorkspace)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/members", handlers.Workspace.ListMembers)
+			apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}/members/{memberUserID}", handlers.Workspace.UpdateMemberRole)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/members/{memberUserID}", handlers.Workspace.RemoveMember)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/invitations", handlers.Workspace.CreateInvitation)
+			apiMux.HandleFunc("POST /api/v1/invitations/accept", handlers.Workspace.AcceptInvitation)
+		}
+		if handlers.Knowledge != nil {
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/collections", handlers.Knowledge.ListCollections)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/collections", handlers.Knowledge.CreateCollection)
+			apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}/collections/{collectionID}", handlers.Knowledge.UpdateCollection)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/collections/{collectionID}", handlers.Knowledge.DeleteCollection)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/notebooks", handlers.Knowledge.ListNotebooks)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/notebooks", handlers.Knowledge.CreateNotebook)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}", handlers.Knowledge.GetNotebook)
+			apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}", handlers.Knowledge.UpdateNotebook)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}", handlers.Knowledge.DeleteNotebook)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/collections/{collectionID}/permissions", handlers.Knowledge.ListCollectionPermissions)
+			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/collections/{collectionID}/permissions", handlers.Knowledge.SetCollectionPermission)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/collections/{collectionID}/permissions/{targetUserID}", handlers.Knowledge.RemoveCollectionPermission)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/permissions", handlers.Knowledge.ListNotebookPermissions)
+			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/permissions", handlers.Knowledge.SetNotebookPermission)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/permissions/{targetUserID}", handlers.Knowledge.RemoveNotebookPermission)
+		}
 
 		rootMux.Handle("/api/", RequireUserContext(logger, apiMux))
 	}

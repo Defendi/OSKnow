@@ -216,6 +216,10 @@ func (h *WorkspaceHandler) AcceptInvitation(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *WorkspaceHandler) handleDomainError(w http.ResponseWriter, r *http.Request, err error, op string) {
+	handleDomainError(w, r, h.logger, err, op)
+}
+
+func handleDomainError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error, op string) {
 	switch {
 	case errors.Is(err, domain.ErrUnauthorized):
 		writeError(w, http.StatusUnauthorized, err.Error())
@@ -230,11 +234,13 @@ func (h *WorkspaceHandler) handleDomainError(w http.ResponseWriter, r *http.Requ
 	case errors.Is(err, domain.ErrLastAdmin), errors.Is(err, domain.ErrConflict):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
-		h.logger.Error("core_internal_error",
-			"op", op,
-			"correlation_id", CorrelationIDFromContext(r.Context()),
-			"error", err,
-		)
+		if logger != nil {
+			logger.Error("core_internal_error",
+				"op", op,
+				"correlation_id", CorrelationIDFromContext(r.Context()),
+				"error", err,
+			)
+		}
 		writeError(w, http.StatusInternalServerError, "erro interno ao processar requisição")
 	}
 }

@@ -59,10 +59,15 @@ func main() {
 	}
 	defer pool.Close()
 
-	repo := infrastructure.NewPostgresWorkspaceRepository(pool)
+	wsRepo := infrastructure.NewPostgresWorkspaceRepository(pool)
+	kRepo := infrastructure.NewPostgresKnowledgeRepository(pool)
 	tokens := infrastructure.NewSecureTokenGenerator()
-	svc := application.NewWorkspaceService(repo, tokens)
-	handler := presentation.NewWorkspaceHandler(svc, logger)
+
+	wsSvc := application.NewWorkspaceService(wsRepo, tokens)
+	kSvc := application.NewKnowledgeService(wsRepo, kRepo)
+
+	wsHandler := presentation.NewWorkspaceHandler(wsSvc, logger)
+	kHandler := presentation.NewKnowledgeHandler(kSvc, logger)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
@@ -70,7 +75,10 @@ func main() {
 		},
 	}
 
-	router := presentation.NewRouter(checks, handler, logger)
+	router := presentation.NewRouter(checks, presentation.RouterHandlers{
+		Workspace: wsHandler,
+		Knowledge: kHandler,
+	}, logger)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
 		logger.Error("server exited with error", "error", err)
