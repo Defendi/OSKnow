@@ -1,12 +1,13 @@
-import { StrictMode, useEffect, useState } from 'react';
+import type { CaptureMode, CaptureResult } from '@/extractors/capture';
+import { StrictMode, useCallback, useEffect, useState } from 'react';
+import browser from 'webextension-polyfill';
 
-export type CaptureMode = 'full' | 'article' | 'excerpt' | 'element' | 'image' | 'table';
 export type ThemeMode = 'light' | 'dark';
 
 const CAPTURE_MODES: Array<{ id: CaptureMode; label: string }> = [
   { id: 'article', label: 'Artigo' },
-  { id: 'full', label: 'Página' },
-  { id: 'excerpt', label: 'Trecho' },
+  { id: 'full_page', label: 'Página' },
+  { id: 'selection', label: 'Trecho' },
   { id: 'element', label: 'Elemento' },
   { id: 'image', label: 'Imagem' },
   { id: 'table', label: 'Tabela' },
@@ -25,6 +26,9 @@ export function App() {
   const [mode, setMode] = useState<CaptureMode>('article');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [domain, setDomain] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (theme === 'dark') {
@@ -38,6 +42,58 @@ export function App() {
       // Ignora indisponibilidade de localStorage em contexto restrito.
     }
   }, [theme]);
+
+  const requestCapture = useCallback(async (selectedMode: CaptureMode) => {
+    setMode(selectedMode);
+    setNotice(null);
+
+    try {
+      const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+      const activeTab = tabs[0];
+      if (!activeTab?.id) {
+        setNotice('Nenhuma aba ativa encontrada. Você pode escrever uma nota manual abaixo.');
+        return;
+      }
+
+      const tabUrl = activeTab.url ?? '';
+      if (
+        tabUrl.startsWith('chrome://') ||
+        tabUrl.startsWith('about:') ||
+        tabUrl.startsWith('moz-extension://') ||
+        tabUrl.startsWith('chrome-extension://')
+      ) {
+        setNotice(
+          'Esta página interna do navegador é protegida contra scripts. Você pode criar uma nota manual rápida abaixo.',
+        );
+        setTitle(activeTab.title ?? 'Nota rápida');
+        setSourceUrl(tabUrl);
+        return;
+      }
+
+      const result = (await browser.tabs.sendMessage(activeTab.id, {
+        type: 'CAPTURE_CONTENT',
+        mode: selectedMode,
+      })) as CaptureResult | undefined;
+
+      if (result) {
+        setTitle(result.metadata.title);
+        setContent(result.markdown);
+        setSourceUrl(result.metadata.url);
+        setDomain(result.metadata.domain);
+        if (result.usedFallback) {
+          setNotice('Conteúdo extraído com fallback seguro para esta página.');
+        }
+      }
+    } catch {
+      setNotice(
+        'Não foi possível acessar o conteúdo desta página. Use o campo abaixo para uma nota manual.',
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    void requestCapture('article');
+  }, [requestCapture]);
 
   return (
     <div
@@ -81,7 +137,7 @@ export function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setMode(item.id)}
+              onClick={() => void requestCapture(item.id)}
               className="rounded-md px-2 py-1.5 text-xs font-medium cursor-pointer transition-colors"
               style={{
                 backgroundColor: active ? 'var(--accent-subtle)' : 'transparent',
@@ -94,7 +150,32 @@ export function App() {
         })}
       </nav>
 
-      <main className="flex flex-1 flex-col gap-3 p-3">
+      <main className="flex flex-1 flex-col gap-2.5 p-3">
+        {notice && (
+          <output
+            className="block rounded-md border px-2.5 py-1.5 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-sidebar)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            {notice}
+          </output>
+        )}
+
+        {domain && (
+          <div
+            className="flex items-center justify-between text-[11px]"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <span className="truncate">{domain}</span>
+            <span className="truncate max-w-[200px]" title={sourceUrl}>
+              {sourceUrl}
+            </span>
+          </div>
+        )}
+
         <div className="flex flex-col gap-1">
           <label
             htmlFor="clipper-title"
@@ -130,7 +211,7 @@ export function App() {
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="O conteúdo capturado será exibido aqui para edição antes do envio..."
-            className="min-h-[180px] flex-1 resize-none rounded-md border p-2.5 text-xs leading-relaxed"
+            className="min-h-[170px] flex-1 resize-none rounded-md border p-2.5 text-xs leading-relaxed"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)',
