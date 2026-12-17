@@ -1,0 +1,145 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: osknow-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-osknow}
+      POSTGRES_USER: ${POSTGRES_USER:-osknow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-osknow_dev_password}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-osknow} -d ${POSTGRES_DB:-osknow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
+  core:
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+    container_name: osknow-core
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: ${CORE_PORT:-8082}
+      DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+    ports:
+      - "${CORE_PORT:-8082}:8082"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${CORE_PORT:-8082}/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
+  auth:
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
+    container_name: osknow-auth
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: ${AUTH_PORT:-8081}
+      DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI}
+      SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
+    ports:
+      - "${AUTH_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${AUTH_PORT:-8081}/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile
+    container_name: osknow-gateway
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: ${GATEWAY_PORT:-8080}
+      DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
+      CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
+      SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${GATEWAY_PORT:-8080}/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
+  management-api:
+    build:
+      context: .
+      dockerfile: services/management-api/Dockerfile
+    container_name: osknow-management-api
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: ${MANAGEMENT_PORT:-8083}
+      GATEWAY_SERVICE_URL: ${GATEWAY_SERVICE_URL:-http://gateway:8080}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
+      CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
+    ports:
+      - "${MANAGEMENT_PORT:-8083}:8083"
+    depends_on:
+      gateway:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${MANAGEMENT_PORT:-8083}/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+
+networks:
+  osknow-net:
+    driver: bridge
