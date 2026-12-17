@@ -136,12 +136,47 @@ func (m *memCaptureRepo) CreateImportBatchAndJobs(_ context.Context, batch domai
 	return &b, createdJobs, nil
 }
 
+func (m *memCaptureRepo) ListImportBatches(_ context.Context, workspaceID string, limit int) ([]domain.BatchImportResult, error) {
+	var out []domain.BatchImportResult
+	for _, b := range m.batches {
+		if b.WorkspaceID == workspaceID {
+			out = append(out, domain.BatchImportResult{Batch: b, Jobs: m.jobs[b.ID]})
+		}
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (m *memCaptureRepo) GetImportBatch(_ context.Context, workspaceID, batchID string) (*domain.ImportBatch, []domain.ImportJob, error) {
 	b, ok := m.batches[batchID]
 	if !ok || b.WorkspaceID != workspaceID {
 		return nil, nil, domain.ErrNotFound
 	}
 	return &b, m.jobs[batchID], nil
+}
+
+func (m *memCaptureRepo) RetryImportJob(_ context.Context, workspaceID, batchID, jobID string) (*domain.RetryJobResult, error) {
+	b, ok := m.batches[batchID]
+	if !ok || b.WorkspaceID != workspaceID {
+		return nil, domain.ErrNotFound
+	}
+	jobs := m.jobs[batchID]
+	for i := range jobs {
+		if jobs[i].ID == jobID {
+			if jobs[i].Status != domain.ImportStatusError {
+				return &domain.RetryJobResult{Job: jobs[i], Requeued: false}, nil
+			}
+			jobs[i].Status = domain.ImportStatusPending
+			jobs[i].ErrorMessage = ""
+			b.Status = domain.ImportStatusPending
+			m.batches[batchID] = b
+			m.jobs[batchID] = jobs
+			return &domain.RetryJobResult{Job: jobs[i], Requeued: true}, nil
+		}
+	}
+	return nil, domain.ErrNotFound
 }
 
 type stubPublisher struct {
@@ -267,5 +302,61 @@ func TestCaptureService_BatchImportValidationAndPublish(t *testing.T) {
 	}
 	if pub.published[0].CorrelationID != "corr-123" {
 		t.Errorf("correlation_id não propagado: %+v", pub.published[0])
+	}
+}
+
+func TestCaptureService_ListAndIdempotentRetry(t *testing.T) {
+	_, _, kSvc := setupKnowledgeTest()
+	cRepo := newMemCaptureRepo()
+	pub := &stubPublisher{}
+	store, _ := storage.NewFilesystemStorageAdapter(t.TempDir())
+	svc := NewCaptureService(kSvc, cRepo, store, pub, 1024)
+
+	ctx := context.Background()
+	col, _ := kSvc.CreateCollection(ctx, testUserAdminID, testWorkspaceID, "Imports", "")
+	nb, _ := kSvc.CreateNotebook(ctx, testUserAdminID, testWorkspaceID, col.ID, "Lotes", "")
+
+	res, err := svc.CreateBatchImport(ctx, BatchImportInput{
+		WorkspaceID: testWorkspaceID,
+		NotebookID:  nb.ID,
+		UserID:      testUserAdminID,
+		Files:       []ImportFileInput{{Filename: "a.md", Content: strings.NewReader("# A")}},
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar lote: %v", err)
+	}
+
+	// Listagem retorna 1 lote
+	batches, err := svc.ListImportBatches(ctx, testUserAdminID, testWorkspaceID)
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("esperava 1 lote na listagem, obtido len=%d err=%v", len(batches), err)
+	}
+
+	// Leitor bloqueado no retry -> 403
+	if _, err := svc.RetryImportJob(ctx, testUserMemberID, testWorkspaceID, res.Batch.ID, res.Jobs[0].ID, ""); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("esperava ErrForbidden no retry por leitor, obtido %v", err)
+	}
+
+	// Marca job como erro e faz retry -> requeued: true
+	cRepo.jobs[res.Batch.ID][0].Status = domain.ImportStatusError
+	cRepo.jobs[res.Batch.ID][0].ErrorMessage = "falha simulada"
+	pubCountBefore := len(pub.published)
+	retryRes, err := svc.RetryImportJob(ctx, testUserAdminID, testWorkspaceID, res.Batch.ID, res.Jobs[0].ID, "corr-retry")
+	if err != nil || !retryRes.Requeued || retryRes.Job.Status != domain.ImportStatusPending {
+		t.Fatalf("esperava requeued=true e status pendente, obtido res=%+v err=%v", retryRes, err)
+	}
+	if len(pub.published) != pubCountBefore+1 {
+		t.Fatalf("esperava nova publicação no RabbitMQ")
+	}
+
+	// Marca job como concluído e faz retry -> idempotente (requeued: false, sem republicar)
+	cRepo.jobs[res.Batch.ID][0].Status = domain.ImportStatusCompleted
+	pubCountBefore = len(pub.published)
+	retryDone, err := svc.RetryImportJob(ctx, testUserAdminID, testWorkspaceID, res.Batch.ID, res.Jobs[0].ID, "")
+	if err != nil || retryDone.Requeued || retryDone.Job.Status != domain.ImportStatusCompleted {
+		t.Fatalf("esperava idempotência requeued=false para job concluído, obtido res=%+v err=%v", retryDone, err)
+	}
+	if len(pub.published) != pubCountBefore {
+		t.Fatalf("não deveria republicar job já concluído")
 	}
 }

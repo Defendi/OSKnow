@@ -303,6 +303,44 @@ func (s *CaptureService) CreateBatchImport(ctx context.Context, input BatchImpor
 	}, nil
 }
 
+// ListImportBatches lista os lotes de importação do workspace acessíveis ao usuário (máx 50).
+func (s *CaptureService) ListImportBatches(ctx context.Context, userID, workspaceID string) ([]domain.BatchImportResult, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) {
+		return nil, fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+	}
+
+	batches, err := s.captureRepo.ListImportBatches(ctx, workspaceID, 50)
+	if err != nil {
+		return nil, err
+	}
+
+	allowed := make([]domain.BatchImportResult, 0, len(batches))
+	checkedNotebooks := make(map[string]bool)
+	for _, item := range batches {
+		ok, seen := checkedNotebooks[item.Batch.NotebookID]
+		if !seen {
+			_, accessErr := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, item.Batch.NotebookID)
+			if accessErr != nil {
+				if strings.Contains(accessErr.Error(), domain.ErrForbidden.Error()) {
+					// Se não for membro do workspace, falha imediatamente.
+					return nil, accessErr
+				}
+				checkedNotebooks[item.Batch.NotebookID] = false
+				continue
+			}
+			ok = true
+			checkedNotebooks[item.Batch.NotebookID] = true
+		}
+		if ok {
+			allowed = append(allowed, item)
+		}
+	}
+	return allowed, nil
+}
+
 // GetImportBatch consulta o status de um lote de importação (exige acesso de leitura ao caderno).
 func (s *CaptureService) GetImportBatch(ctx context.Context, userID, workspaceID, batchID string) (*domain.BatchImportResult, error) {
 	if !IsValidUUID(userID) {
@@ -324,6 +362,59 @@ func (s *CaptureService) GetImportBatch(ctx context.Context, userID, workspaceID
 		Batch: *batch,
 		Jobs:  jobs,
 	}, nil
+}
+
+// RetryImportJob reenfileira de forma idempotente um job com status 'erro'.
+func (s *CaptureService) RetryImportJob(ctx context.Context, userID, workspaceID, batchID, jobID, correlationID string) (*domain.RetryJobResult, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(batchID) || !IsValidUUID(jobID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	batch, _, err := s.captureRepo.GetImportBatch(ctx, workspaceID, batchID)
+	if err != nil {
+		return nil, err
+	}
+
+	effectiveAccess, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, batch.NotebookID)
+	if err != nil {
+		return nil, err
+	}
+	if !domain.HasWriteAccess(effectiveAccess) {
+		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária para reprocessar importação", domain.ErrForbidden)
+	}
+
+	res, err := s.captureRepo.RetryImportJob(ctx, workspaceID, batchID, jobID)
+	if err != nil {
+		return nil, err
+	}
+
+	if res.Requeued {
+		corr := strings.TrimSpace(correlationID)
+		if corr == "" {
+			corr = res.Job.CorrelationID
+		}
+		if err := s.publisher.PublishIngestionJob(ctx, domain.IngestionJobMessage{
+			JobID:         res.Job.ID,
+			BatchID:       res.Job.BatchID,
+			WorkspaceID:   res.Job.WorkspaceID,
+			NotebookID:    res.Job.NotebookID,
+			UserID:        userID,
+			Filename:      res.Job.Filename,
+			ContentType:   res.Job.ContentType,
+			Extension:     res.Job.Extension,
+			SizeBytes:     res.Job.SizeBytes,
+			SHA256:        res.Job.SHA256,
+			StorageKey:    res.Job.StorageKey,
+			CorrelationID: corr,
+		}); err != nil {
+			return nil, fmt.Errorf("falha ao republicar job no RabbitMQ: %w", err)
+		}
+	}
+
+	return res, nil
 }
 
 func validateHTTPURL(raw string) (string, error) {

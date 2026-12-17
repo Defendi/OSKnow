@@ -3,6 +3,8 @@ import {
   type Collection,
   type DocumentItem,
   type DocumentVersion,
+  type ImportBatch,
+  type ImportJob,
   type Notebook,
   type User,
   type Workspace,
@@ -46,6 +48,11 @@ interface BackofficeState {
   bannerError: { status: number; message: string } | null;
   conflictNotice: string | null;
   searchOpen: boolean;
+  importModalOpen: boolean;
+  importBatches: ImportBatch[];
+  activeImportBatchId: string;
+  activeImportJobs: ImportJob[];
+  importUploading: boolean;
   modal:
     | { kind: 'workspace' }
     | { kind: 'collection'; editing?: Collection }
@@ -77,6 +84,11 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     bannerError: null,
     conflictNotice: null,
     searchOpen: false,
+    importModalOpen: false,
+    importBatches: [],
+    activeImportBatchId: '',
+    activeImportJobs: [],
+    importUploading: false,
     modal: null,
   };
 
@@ -230,6 +242,9 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     if (state.searchOpen) {
       container.appendChild(buildSearchModal());
+    }
+    if (state.importModalOpen) {
+      container.appendChild(buildImportModal());
     }
     if (state.modal) {
       container.appendChild(buildActionModal(state.modal));
@@ -630,6 +645,19 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     header.appendChild(titleGroup);
 
     if (canWrite) {
+      const actionsWrap = document.createElement('div');
+      actionsWrap.style.display = 'flex';
+      actionsWrap.style.gap = '0.5rem';
+
+      const importBtn = document.createElement('button');
+      importBtn.type = 'button';
+      importBtn.className = 'btn btn-secondary btn-sm';
+      importBtn.setAttribute('data-testid', 'open-import-modal');
+      importBtn.textContent = 'Importar Arquivos';
+      importBtn.addEventListener('click', () => {
+        void openImportModal();
+      });
+
       const newDocBtn = document.createElement('button');
       newDocBtn.type = 'button';
       newDocBtn.className = 'btn btn-primary btn-sm';
@@ -640,7 +668,9 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         state.previewVersion = null;
         render();
       });
-      header.appendChild(newDocBtn);
+
+      actionsWrap.append(importBtn, newDocBtn);
+      header.appendChild(actionsWrap);
     }
 
     section.appendChild(header);
@@ -953,6 +983,209 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     inspector.appendChild(verSection);
     return inspector;
+  };
+
+  const openImportModal = async (): Promise<void> => {
+    state.importModalOpen = true;
+    render();
+    try {
+      const batches = await api.listImportBatches(state.activeWorkspaceId);
+      state.importBatches = batches;
+      if (batches[0]) {
+        state.activeImportBatchId = batches[0].id;
+        const detail = await api.getImportBatch(state.activeWorkspaceId, batches[0].id);
+        state.activeImportJobs = detail.jobs;
+      } else {
+        state.activeImportBatchId = '';
+        state.activeImportJobs = [];
+      }
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  const refreshActiveImportBatch = async (): Promise<void> => {
+    if (!state.activeImportBatchId) return;
+    try {
+      const detail = await api.getImportBatch(state.activeWorkspaceId, state.activeImportBatchId);
+      state.activeImportJobs = detail.jobs;
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  const buildImportModal = (): HTMLElement => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        state.importModalOpen = false;
+        render();
+      }
+    });
+
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+    card.style.maxWidth = '680px';
+    card.setAttribute('data-testid', 'import-modal');
+
+    const headerRow = document.createElement('div');
+    headerRow.style.display = 'flex';
+    headerRow.style.justifyContent = 'space-between';
+    headerRow.style.alignItems = 'center';
+    const h3 = document.createElement('h3');
+    h3.style.margin = '0';
+    h3.textContent = 'Importação de Acervos em Lote';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn btn-ghost btn-sm';
+    closeBtn.textContent = 'Fechar';
+    closeBtn.addEventListener('click', () => {
+      state.importModalOpen = false;
+      render();
+    });
+    headerRow.append(h3, closeBtn);
+    card.appendChild(headerRow);
+
+    const form = document.createElement('form');
+    form.style.display = 'flex';
+    form.style.flexDirection = 'column';
+    form.style.gap = '0.65rem';
+
+    const fileLabel = document.createElement('label');
+    fileLabel.htmlFor = 'import-files-input';
+    fileLabel.style.fontSize = '0.82rem';
+    fileLabel.style.color = 'var(--text-secondary)';
+    fileLabel.textContent =
+      'Selecione um ou mais arquivos (.enex, .pdf, .docx, .doc, .md, .txt, .html)';
+
+    const fileInput = document.createElement('input');
+    fileInput.id = 'import-files-input';
+    fileInput.type = 'file';
+    fileInput.multiple = true;
+    fileInput.accept = '.enex,.pdf,.docx,.doc,.md,.txt,.html';
+    fileInput.className = 'input';
+
+    const btnRow = document.createElement('div');
+    btnRow.style.display = 'flex';
+    btnRow.style.justifyContent = 'space-between';
+    btnRow.style.alignItems = 'center';
+
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'btn btn-secondary btn-sm';
+    refreshBtn.textContent = 'Atualizar Status';
+    refreshBtn.disabled = !state.activeImportBatchId;
+    refreshBtn.addEventListener('click', () => {
+      void refreshActiveImportBatch();
+    });
+
+    const uploadBtn = document.createElement('button');
+    uploadBtn.type = 'submit';
+    uploadBtn.className = 'btn btn-primary btn-sm';
+    uploadBtn.disabled = state.importUploading;
+    uploadBtn.textContent = state.importUploading ? 'Enviando...' : 'Enviar Lote';
+
+    btnRow.append(refreshBtn, uploadBtn);
+    form.append(fileLabel, fileInput, btnRow);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const selected = fileInput.files ? Array.from(fileInput.files) : [];
+      if (selected.length === 0 || !state.activeNotebookId) return;
+
+      state.importUploading = true;
+      render();
+      try {
+        const detail = await api.uploadImportBatch(
+          state.activeWorkspaceId,
+          state.activeNotebookId,
+          selected,
+        );
+        state.activeImportBatchId = detail.batch.id;
+        state.activeImportJobs = detail.jobs;
+        state.importBatches = [detail.batch, ...state.importBatches];
+      } catch (err: unknown) {
+        handleApiError(err);
+      } finally {
+        state.importUploading = false;
+        render();
+      }
+    });
+
+    card.appendChild(form);
+
+    if (state.activeImportJobs.length > 0) {
+      const tableWrap = document.createElement('div');
+      tableWrap.className = 'import-table-wrap';
+      const table = document.createElement('table');
+      table.className = 'import-table';
+
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const colTitle of ['Arquivo', 'Status', 'Detalhes', 'Ação']) {
+        const th = document.createElement('th');
+        th.textContent = colTitle;
+        headRow.appendChild(th);
+      }
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      for (const job of state.activeImportJobs) {
+        const tr = document.createElement('tr');
+
+        const nameTd = document.createElement('td');
+        nameTd.textContent = job.filename;
+
+        const statusTd = document.createElement('td');
+        const badge = document.createElement('span');
+        const normalizedClass =
+          job.status === 'concluído'
+            ? 'concluido'
+            : job.status === 'processando' || job.status === 'erro'
+              ? job.status
+              : 'pendente';
+        badge.className = `badge badge-status-${normalizedClass}`;
+        badge.textContent = job.status;
+        statusTd.appendChild(badge);
+
+        const errTd = document.createElement('td');
+        errTd.style.color =
+          job.status === 'erro' ? 'var(--status-danger)' : 'var(--text-secondary)';
+        errTd.textContent = job.error_message || (job.document_id ? 'Documento gerado' : '-');
+
+        const actionTd = document.createElement('td');
+        if (job.status === 'erro') {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-secondary btn-sm';
+          retryBtn.setAttribute('data-testid', `retry-job-${job.id}`);
+          retryBtn.textContent = 'Reprocessar';
+          retryBtn.addEventListener('click', async () => {
+            try {
+              await api.retryImportJob(state.activeWorkspaceId, state.activeImportBatchId, job.id);
+              await refreshActiveImportBatch();
+            } catch (err: unknown) {
+              handleApiError(err);
+            }
+          });
+          actionTd.appendChild(retryBtn);
+        }
+
+        tr.append(nameTd, statusTd, errTd, actionTd);
+        tbody.appendChild(tr);
+      }
+
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      card.appendChild(tableWrap);
+    }
+
+    backdrop.appendChild(card);
+    return backdrop;
   };
 
   const buildSearchModal = (): HTMLElement => {

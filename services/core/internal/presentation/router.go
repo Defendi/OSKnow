@@ -67,7 +67,9 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 		if handlers.Capture != nil {
 			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/clipper/captures", handlers.Capture.SubmitClipperCapture)
 			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/imports", handlers.Capture.CreateBatchImport)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/imports", handlers.Capture.ListImportBatches)
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/imports/{batchID}", handlers.Capture.GetImportBatch)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/imports/{batchID}/jobs/{jobID}/retry", handlers.Capture.RetryImportJob)
 		}
 
 		writeGuard := health.WriteGuard(checks["postgres"])

@@ -706,6 +706,55 @@ textarea {
   gap: 0.5rem;
 }
 
+.import-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.import-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.import-table th,
+.import-table td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.import-table th {
+  background-color: var(--bg-sidebar);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.badge-status-pendente {
+  background-color: var(--bg-sidebar);
+  color: var(--text-secondary);
+}
+
+.badge-status-processando {
+  background-color: var(--accent-subtle);
+  color: var(--accent-primary);
+}
+
+.badge-status-concluido {
+  background-color: rgba(21, 128, 61, 0.14);
+  color: var(--status-success);
+}
+
+.badge-status-erro {
+  background-color: rgba(185, 28, 28, 0.14);
+  color: var(--status-danger);
+}
+
 @media (max-width: 960px) {
   .inspector {
     display: none;

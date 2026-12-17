@@ -101,3 +101,45 @@ export type DocumentVersion = z.infer<typeof DocumentVersionSchema>;
 export function canEditResource(effectiveAccess?: string): boolean {
   return effectiveAccess === 'Leitura e Edição';
 }
+
+export const ImportJobStatusSchema = z.enum(['pendente', 'processando', 'concluído', 'erro']);
+export type ImportJobStatus = z.infer<typeof ImportJobStatusSchema>;
+
+export const ImportJobSchema = z.object({
+  id: z.string(),
+  batch_id: z.string().optional(),
+  filename: z.string(),
+  extension: z.string().optional().default(''),
+  size_bytes: z.number().optional().default(0),
+  status: z.string(),
+  error_message: z.string().nullable().optional().default(''),
+  attempts: z.number().int().optional().default(0),
+  document_id: z.string().nullable().optional(),
+  updated_at: z.string().optional().default(''),
+});
+export type ImportJob = z.infer<typeof ImportJobSchema>;
+
+export const ImportBatchSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string().optional(),
+  notebook_id: z.string().optional(),
+  status: z.string(),
+  total_items: z.number().int().optional().default(0),
+  created_at: z.string().optional().default(''),
+  jobs: z
+    .array(ImportJobSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+});
+export type ImportBatch = z.infer<typeof ImportBatchSchema>;
+
+export const ImportBatchDetailSchema = z.object({
+  batch: ImportBatchSchema,
+  jobs: z
+    .array(ImportJobSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+});
+export type ImportBatchDetail = z.infer<typeof ImportBatchDetailSchema>;

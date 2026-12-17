@@ -156,6 +156,50 @@ func (r *PostgresCaptureRepository) CreateImportBatchAndJobs(ctx context.Context
 	return &b, createdJobs, nil
 }
 
+// ListImportBatches lista os lotes de importação mais recentes de um workspace.
+func (r *PostgresCaptureRepository) ListImportBatches(ctx context.Context, workspaceID string, limit int) ([]domain.BatchImportResult, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT id::text, workspace_id::text, notebook_id::text, created_by::text, status, total_items, created_at, updated_at
+		FROM import_batches
+		WHERE workspace_id = $1
+		ORDER BY created_at DESC
+		LIMIT $2
+	`, workspaceID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao listar lotes de importação: %w", err)
+	}
+	defer rows.Close()
+
+	batches := make([]domain.ImportBatch, 0)
+	for rows.Next() {
+		var b domain.ImportBatch
+		if err := rows.Scan(&b.ID, &b.WorkspaceID, &b.NotebookID, &b.CreatedBy, &b.Status, &b.TotalItems, &b.CreatedAt, &b.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("erro ao ler lote de importação: %w", err)
+		}
+		batches = append(batches, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	results := make([]domain.BatchImportResult, 0, len(batches))
+	for _, b := range batches {
+		_, jobs, err := r.GetImportBatch(ctx, workspaceID, b.ID)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, domain.BatchImportResult{
+			Batch: b,
+			Jobs:  jobs,
+		})
+	}
+	return results, nil
+}
+
 // GetImportBatch consulta um lote e seus jobs dentro do workspace.
 func (r *PostgresCaptureRepository) GetImportBatch(ctx context.Context, workspaceID, batchID string) (*domain.ImportBatch, []domain.ImportJob, error) {
 	var b domain.ImportBatch
@@ -198,4 +242,67 @@ func (r *PostgresCaptureRepository) GetImportBatch(ctx context.Context, workspac
 		jobs = append(jobs, j)
 	}
 	return &b, jobs, rows.Err()
+}
+
+// RetryImportJob reseta um job em estado 'erro' para 'pendente' de forma idempotente com lock transacional.
+func (r *PostgresCaptureRepository) RetryImportJob(ctx context.Context, workspaceID, batchID, jobID string) (*domain.RetryJobResult, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao iniciar transação: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var j domain.ImportJob
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, batch_id::text, workspace_id::text, notebook_id::text, document_id::text,
+		       filename, content_type, extension, size_bytes, sha256, storage_key, status, error_message, attempts, correlation_id, created_at, updated_at
+		FROM import_jobs
+		WHERE id = $1 AND batch_id = $2 AND workspace_id = $3
+		FOR UPDATE
+	`, jobID, batchID, workspaceID).Scan(
+		&j.ID, &j.BatchID, &j.WorkspaceID, &j.NotebookID, &j.DocumentID,
+		&j.Filename, &j.ContentType, &j.Extension, &j.SizeBytes, &j.SHA256,
+		&j.StorageKey, &j.Status, &j.ErrorMessage, &j.Attempts, &j.CorrelationID,
+		&j.CreatedAt, &j.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("erro ao bloquear job para reprocessamento: %w", err)
+	}
+
+	if j.Status != domain.ImportStatusError {
+		return &domain.RetryJobResult{
+			Job:      j,
+			Requeued: false,
+		}, nil
+	}
+
+	err = tx.QueryRow(ctx, `
+		UPDATE import_jobs
+		SET status = $1, error_message = '', updated_at = now()
+		WHERE id = $2 AND batch_id = $3 AND workspace_id = $4
+		RETURNING status, error_message, updated_at
+	`, domain.ImportStatusPending, jobID, batchID, workspaceID).Scan(&j.Status, &j.ErrorMessage, &j.UpdatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao resetar status do job: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE import_batches
+		SET status = $1, updated_at = now()
+		WHERE id = $2 AND workspace_id = $3
+	`, domain.ImportStatusPending, batchID, workspaceID); err != nil {
+		return nil, fmt.Errorf("erro ao atualizar status do lote: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("erro ao confirmar reprocessamento: %w", err)
+	}
+
+	return &domain.RetryJobResult{
+		Job:      j,
+		Requeued: true,
+	}, nil
 }

@@ -5,6 +5,12 @@ import {
   DocumentSchema,
   type DocumentVersion,
   DocumentVersionSchema,
+  type ImportBatch,
+  type ImportBatchDetail,
+  ImportBatchDetailSchema,
+  ImportBatchSchema,
+  type ImportJob,
+  ImportJobSchema,
   type Notebook,
   NotebookSchema,
   type SessionResponse,
@@ -62,7 +68,11 @@ export class ApiClient {
     init: RequestInit = {},
   ): Promise<T> {
     const headers = new Headers(init.headers);
-    if (init.body !== undefined && !headers.has('Content-Type')) {
+    if (
+      init.body !== undefined &&
+      !(init.body instanceof FormData) &&
+      !headers.has('Content-Type')
+    ) {
       headers.set('Content-Type', 'application/json');
     }
 
@@ -96,7 +106,11 @@ export class ApiClient {
 
   private async requestVoid(path: string, init: RequestInit = {}): Promise<void> {
     const headers = new Headers(init.headers);
-    if (init.body !== undefined && !headers.has('Content-Type')) {
+    if (
+      init.body !== undefined &&
+      !(init.body instanceof FormData) &&
+      !headers.has('Content-Type')
+    ) {
       headers.set('Content-Type', 'application/json');
     }
 
@@ -384,6 +398,61 @@ export class ApiClient {
       z.object({ version: DocumentVersionSchema }),
     );
     return res.version;
+  }
+
+  public async uploadImportBatch(
+    workspaceId: string,
+    notebookId: string,
+    files: File[],
+  ): Promise<ImportBatchDetail> {
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append('files', file);
+    }
+
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/notebooks/${encodeURIComponent(notebookId)}/imports`,
+      ImportBatchDetailSchema,
+      {
+        method: 'POST',
+        body: formData,
+      },
+    );
+  }
+
+  public async listImportBatches(workspaceId: string): Promise<ImportBatch[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/imports`,
+      z.object({
+        batches: z
+          .array(ImportBatchSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.batches;
+  }
+
+  public async getImportBatch(workspaceId: string, batchId: string): Promise<ImportBatchDetail> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/imports/${encodeURIComponent(batchId)}`,
+      ImportBatchDetailSchema,
+    );
+  }
+
+  public async retryImportJob(
+    workspaceId: string,
+    batchId: string,
+    jobId: string,
+  ): Promise<{ job: ImportJob; requeued: boolean }> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/imports/${encodeURIComponent(batchId)}/jobs/${encodeURIComponent(jobId)}/retry`,
+      z.object({
+        job: ImportJobSchema,
+        requeued: z.boolean().optional().default(true),
+      }),
+      { method: 'POST' },
+    );
   }
 }
 

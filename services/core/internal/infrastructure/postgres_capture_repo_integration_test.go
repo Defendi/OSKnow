@@ -121,7 +121,25 @@ func TestPostgresCaptureAndRabbitMQ_Integration(t *testing.T) {
 		t.Fatalf("falha ao criar batch/jobs: batch=%+v err=%v", batch, err)
 	}
 
-	// 4. RabbitMQ real (se TEST_RABBITMQ_URL estiver definido)
+	// 4. ListImportBatches + RetryImportJob (erro -> pendente; pendente -> idempotente)
+	listed, err := capRepo.ListImportBatches(ctx, ws.ID, 50)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("esperava 1 lote em ListImportBatches, obtido len=%d err=%v", len(listed), err)
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE import_jobs SET status = 'erro', error_message = 'erro teste' WHERE id = $1`, jobs[0].ID); err != nil {
+		t.Fatalf("falha ao simular erro no job: %v", err)
+	}
+	retryErr, err := capRepo.RetryImportJob(ctx, ws.ID, batch.ID, jobs[0].ID)
+	if err != nil || !retryErr.Requeued || retryErr.Job.Status != domain.ImportStatusPending {
+		t.Fatalf("esperava requeued=true após erro, obtido %+v err=%v", retryErr, err)
+	}
+	retryIdempotent, err := capRepo.RetryImportJob(ctx, ws.ID, batch.ID, jobs[0].ID)
+	if err != nil || retryIdempotent.Requeued {
+		t.Fatalf("esperava idempotência requeued=false em job pendente, obtido %+v err=%v", retryIdempotent, err)
+	}
+
+	// 5. RabbitMQ real (se TEST_RABBITMQ_URL estiver definido)
 	if amqpURL := os.Getenv("TEST_RABBITMQ_URL"); amqpURL != "" {
 		pub, err := NewRabbitMQPublisher(amqpURL, "osknow.ingestion.jobs.test")
 		if err != nil {

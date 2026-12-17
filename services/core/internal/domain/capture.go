@@ -92,6 +92,12 @@ type BatchImportResult struct {
 	Jobs  []ImportJob `json:"jobs"`
 }
 
+// RetryJobResult retorna o estado do job e se ele foi efetivamente reenfileirado.
+type RetryJobResult struct {
+	Job      ImportJob `json:"job"`
+	Requeued bool      `json:"requeued"`
+}
+
 // ClipperCaptureParams define os parâmetros de persistência transacional de uma captura web.
 type ClipperCaptureParams struct {
 	WorkspaceID  string
@@ -130,7 +136,9 @@ type CreateImportJobParams struct {
 type CaptureRepository interface {
 	UpsertClipperCapture(ctx context.Context, params ClipperCaptureParams) (*ClipperCaptureResult, error)
 	CreateImportBatchAndJobs(ctx context.Context, batch CreateImportBatchParams, jobs []CreateImportJobParams) (*ImportBatch, []ImportJob, error)
+	ListImportBatches(ctx context.Context, workspaceID string, limit int) ([]BatchImportResult, error)
 	GetImportBatch(ctx context.Context, workspaceID, batchID string) (*ImportBatch, []ImportJob, error)
+	RetryImportJob(ctx context.Context, workspaceID, batchID, jobID string) (*RetryJobResult, error)
 }
 
 // JobPublisher abstrai a publicação de jobs de ingestão na mensageria assíncrona.

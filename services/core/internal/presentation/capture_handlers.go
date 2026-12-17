@@ -14,7 +14,9 @@ type CaptureUseCases interface {
 	MaxImportBytes() int64
 	SubmitClipperCapture(ctx context.Context, input application.ClipperCaptureInput) (*domain.ClipperCaptureResult, error)
 	CreateBatchImport(ctx context.Context, input application.BatchImportInput) (*domain.BatchImportResult, error)
+	ListImportBatches(ctx context.Context, userID, workspaceID string) ([]domain.BatchImportResult, error)
 	GetImportBatch(ctx context.Context, userID, workspaceID, batchID string) (*domain.BatchImportResult, error)
+	RetryImportJob(ctx context.Context, userID, workspaceID, batchID, jobID, correlationID string) (*domain.RetryJobResult, error)
 }
 
 // CaptureHandler expõe os endpoints REST de captura do Clipper e upload de importações.
@@ -155,6 +157,19 @@ func (h *CaptureHandler) CreateBatchImport(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusAccepted, res)
 }
 
+// ListImportBatches processa GET /api/v1/workspaces/{workspaceID}/imports.
+func (h *CaptureHandler) ListImportBatches(w http.ResponseWriter, r *http.Request) {
+	userID := UserIDFromContext(r.Context())
+	workspaceID := r.PathValue("workspaceID")
+
+	batches, err := h.service.ListImportBatches(r.Context(), userID, workspaceID)
+	if err != nil {
+		handleDomainError(w, r, h.logger, err, "list_import_batches")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"batches": batches})
+}
+
 // GetImportBatch processa GET /api/v1/workspaces/{workspaceID}/imports/{batchID}.
 func (h *CaptureHandler) GetImportBatch(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromContext(r.Context())
@@ -164,6 +179,21 @@ func (h *CaptureHandler) GetImportBatch(w http.ResponseWriter, r *http.Request) 
 	res, err := h.service.GetImportBatch(r.Context(), userID, workspaceID, batchID)
 	if err != nil {
 		handleDomainError(w, r, h.logger, err, "get_import_batch")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// RetryImportJob processa POST /api/v1/workspaces/{workspaceID}/imports/{batchID}/jobs/{jobID}/retry.
+func (h *CaptureHandler) RetryImportJob(w http.ResponseWriter, r *http.Request) {
+	userID := UserIDFromContext(r.Context())
+	workspaceID := r.PathValue("workspaceID")
+	batchID := r.PathValue("batchID")
+	jobID := r.PathValue("jobID")
+
+	res, err := h.service.RetryImportJob(r.Context(), userID, workspaceID, batchID, jobID, CorrelationIDFromContext(r.Context()))
+	if err != nil {
+		handleDomainError(w, r, h.logger, err, "retry_import_job")
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
