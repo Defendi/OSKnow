@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <!-- Abas laterais do fichário -->
+  <rect x="92" y="28" width="24" height="26" rx="6" fill="#14B8A6"/>
+  <rect x="92" y="62" width="24" height="26" rx="6" fill="#14B8A6"/>
+  <!-- Corpo principal do fichário (Digital Binder) -->
+  <rect x="12" y="12" width="90" height="104" rx="18" fill="#0F766E"/>
+  <!-- Conexões do grafo (Humano + IA) -->
+  <path d="M64 42 L38 68 L72 82 Z" stroke="#FFFFFF" stroke-width="6.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <!-- Nós do grafo -->
+  <circle cx="64" cy="42" r="9.5" fill="#FFFFFF"/>
+  <circle cx="38" cy="68" r="9.5" fill="#FFFFFF"/>
+  <circle cx="72" cy="82" r="9.5" fill="#FFFFFF"/>
+</svg>
