@@ -20,7 +20,7 @@
 ## 4. API de Gerenciamento de Microsserviços (`management-api`)
 
 - [x] 4.1 Implementar endpoint `/health` fail-closed nos serviços `gateway`, `auth` e `core` verificando conectividade com PostgreSQL e bloqueio de escritas em falha, validando com testes unitários.
-- [ ] 4.2 Implementar `management-api` agregando `/health` dos serviços em paralelo com timeout individual e resposta consolidada em `< 2s`, verificando simulação de serviço indisponível em teste de integração.
+- [x] 4.2 Implementar `management-api` agregando `/health` dos serviços em paralelo com timeout individual e resposta consolidada em `< 2s`, verificando simulação de serviço indisponível em teste de integração.
 
 ## 5. Backoffice HTML5 + TypeScript (`web-backoffice`) e Validação Ponta a Ponta
 

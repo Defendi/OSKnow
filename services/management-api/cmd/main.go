@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
+	"github.com/osknow/osknow/services/management-api/internal/application"
 	"github.com/osknow/osknow/services/management-api/internal/presentation"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
@@ -25,7 +27,13 @@ func main() {
 
 	logger := httpx.NewLogger(cfg.ServiceName, cfg.LogLevel)
 
-	router := presentation.NewRouter(map[string]health.DependencyCheck{})
+	aggregator := application.NewHealthAggregator([]application.ServiceEndpoint{
+		{Name: "gateway", URL: cfg.Require("GATEWAY_SERVICE_URL")},
+		{Name: "auth", URL: cfg.Require("AUTH_SERVICE_URL")},
+		{Name: "core", URL: cfg.Require("CORE_SERVICE_URL")},
+	}, 1000*time.Millisecond, 1500*time.Millisecond)
+
+	router := presentation.NewRouter(map[string]health.DependencyCheck{}, aggregator)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
 		logger.Error("server exited with error", "error", err)
