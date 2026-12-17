@@ -1,0 +1,339 @@
+package application
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/mail"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/osknow/osknow/services/auth/internal/domain"
+)
+
+const (
+	minPasswordLength      = 8
+	maxPasswordLength      = 128
+	maxNameLength          = 120
+	maxFailedLoginAttempts = 5
+	failureWindow          = 15 * time.Minute
+	baseLockDuration       = 1 * time.Minute
+	maxLockDuration        = 15 * time.Minute
+	defaultSessionTTL      = 7 * 24 * time.Hour
+	dummyArgon2idHash      = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+)
+
+// RegisterInput representa os dados recebidos para cadastro local.
+type RegisterInput struct {
+	Email     string
+	Name      string
+	Password  string
+	UserAgent string
+	IPAddress string
+}
+
+// LoginInput representa os dados recebidos para login local.
+type LoginInput struct {
+	Email     string
+	Password  string
+	UserAgent string
+	IPAddress string
+}
+
+// AuthService implementa os casos de uso de autenticação local e gestão de sessão.
+type AuthService struct {
+	repo       domain.AuthRepository
+	hasher     domain.PasswordHasher
+	tokens     domain.TokenGenerator
+	sessionTTL time.Duration
+	now        func() time.Time
+}
+
+// NewAuthService cria uma instância do serviço de autenticação.
+func NewAuthService(
+	repo domain.AuthRepository,
+	hasher domain.PasswordHasher,
+	tokens domain.TokenGenerator,
+) *AuthService {
+	return &AuthService{
+		repo:       repo,
+		hasher:     hasher,
+		tokens:     tokens,
+		sessionTTL: defaultSessionTTL,
+		now:        func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// WithClock permite sobrescrever o relógio para testes determinísticos.
+func (s *AuthService) WithClock(now func() time.Time) *AuthService {
+	if now != nil {
+		s.now = now
+	}
+	return s
+}
+
+// Register valida os dados, cria usuário com hash seguro, provisiona workspace pessoal e emite sessão.
+func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*domain.AuthResult, error) {
+	email, err := normalizeAndValidateEmail(input.Email)
+	if err != nil {
+		return nil, err
+	}
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" || len([]rune(name)) > maxNameLength {
+		return nil, fmt.Errorf("%w: nome é obrigatório e deve ter até %d caracteres", domain.ErrInvalidInput, maxNameLength)
+	}
+
+	if err := validatePasswordStrength(input.Password); err != nil {
+		return nil, err
+	}
+
+	passwordHash, err := s.hasher.Hash(input.Password)
+	if err != nil {
+		return nil, fmt.Errorf("falha ao processar credencial: %w", err)
+	}
+
+	wsName := fmt.Sprintf("Workspace de %s", name)
+	wsSlug, err := buildPersonalWorkspaceSlug(name)
+	if err != nil {
+		return nil, fmt.Errorf("falha ao gerar identificador de workspace: %w", err)
+	}
+
+	user, ws, err := s.repo.CreateUserWithPersonalWorkspace(ctx, domain.CreateUserWithWorkspaceParams{
+		Email:         email,
+		Name:          name,
+		PasswordHash:  passwordHash,
+		EmailVerified: false,
+		WorkspaceName: wsName,
+		WorkspaceSlug: wsSlug,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return s.issueSession(ctx, *user, *ws, input.UserAgent, input.IPAddress)
+}
+
+// Login autentica usuário via e-mail e senha com proteção contra força bruta (5 falhas/15min).
+func (s *AuthService) Login(ctx context.Context, input LoginInput) (*domain.AuthResult, error) {
+	email := strings.ToLower(strings.TrimSpace(input.Email))
+	if email == "" || input.Password == "" {
+		return nil, fmt.Errorf("%w: e-mail e senha são obrigatórios", domain.ErrInvalidInput)
+	}
+
+	user, err := s.repo.GetUserByEmail(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || !user.IsActive || user.PasswordHash == "" {
+		_, _ = s.hasher.Verify(input.Password, dummyArgon2idHash)
+		return nil, domain.ErrInvalidCredentials
+	}
+
+	now := s.now()
+	if user.LockedUntil != nil && user.LockedUntil.After(now) {
+		return nil, &domain.RateLimitError{
+			RetryAfter: user.LockedUntil.Sub(now),
+		}
+	}
+
+	valid, err := s.hasher.Verify(input.Password, user.PasswordHash)
+	if err != nil {
+		return nil, domain.ErrInvalidCredentials
+	}
+
+	if !valid {
+		return nil, s.handleFailedLogin(ctx, user, now)
+	}
+
+	if user.FailedLoginAttempts > 0 || user.LastFailedLoginAt != nil || user.LockedUntil != nil {
+		if err := s.repo.ResetLoginFailures(ctx, user.ID); err != nil {
+			return nil, err
+		}
+	}
+
+	wsSlug, err := buildPersonalWorkspaceSlug(user.Name)
+	if err != nil {
+		return nil, fmt.Errorf("falha ao gerar identificador de workspace: %w", err)
+	}
+	wsName := "Workspace Pessoal"
+	if strings.TrimSpace(user.Name) != "" {
+		wsName = fmt.Sprintf("Workspace de %s", strings.TrimSpace(user.Name))
+	}
+
+	ws, err := s.repo.EnsurePersonalWorkspace(ctx, user.ID, wsName, wsSlug)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.issueSession(ctx, *user, *ws, input.UserAgent, input.IPAddress)
+}
+
+// Logout revoga imediatamente a sessão associada ao token bruto, se presente.
+func (s *AuthService) Logout(ctx context.Context, rawToken string) error {
+	if strings.TrimSpace(rawToken) == "" {
+		return nil
+	}
+	tokenHash := s.tokens.Hash(rawToken)
+	return s.repo.RevokeSessionByTokenHash(ctx, tokenHash, s.now())
+}
+
+// GetSession valida o token de sessão bruto e retorna os dados do usuário e workspace ativo.
+func (s *AuthService) GetSession(ctx context.Context, rawToken string) (*domain.SessionInfo, error) {
+	if strings.TrimSpace(rawToken) == "" {
+		return nil, domain.ErrUnauthorized
+	}
+
+	tokenHash := s.tokens.Hash(rawToken)
+	info, err := s.repo.GetSessionByTokenHash(ctx, tokenHash, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, domain.ErrUnauthorized
+	}
+	return info, nil
+}
+
+func (s *AuthService) handleFailedLogin(ctx context.Context, user *domain.User, now time.Time) error {
+	attempts := 1
+	if user.LastFailedLoginAt != nil && now.Sub(*user.LastFailedLoginAt) <= failureWindow {
+		attempts = user.FailedLoginAttempts + 1
+	}
+
+	var lockedUntil *time.Time
+	if attempts >= maxFailedLoginAttempts {
+		exponent := attempts - maxFailedLoginAttempts
+		if exponent > 4 {
+			exponent = 4
+		}
+		lockDuration := baseLockDuration << exponent
+		if lockDuration > maxLockDuration {
+			lockDuration = maxLockDuration
+		}
+		until := now.Add(lockDuration)
+		lockedUntil = &until
+
+		if err := s.repo.RecordFailedLogin(ctx, user.ID, attempts, now, lockedUntil); err != nil {
+			return err
+		}
+		return &domain.RateLimitError{RetryAfter: lockDuration}
+	}
+
+	if err := s.repo.RecordFailedLogin(ctx, user.ID, attempts, now, nil); err != nil {
+		return err
+	}
+	return domain.ErrInvalidCredentials
+}
+
+func (s *AuthService) issueSession(
+	ctx context.Context,
+	user domain.User,
+	ws domain.Workspace,
+	userAgent string,
+	ipAddress string,
+) (*domain.AuthResult, error) {
+	rawToken, tokenHash, err := s.tokens.Generate()
+	if err != nil {
+		return nil, err
+	}
+
+	expiresAt := s.now().Add(s.sessionTTL)
+	_, err = s.repo.CreateSession(ctx, domain.CreateSessionParams{
+		UserID:            user.ID,
+		ActiveWorkspaceID: ws.ID,
+		TokenHash:         tokenHash,
+		UserAgent:         truncateString(strings.TrimSpace(userAgent), 512),
+		IPAddress:         truncateString(strings.TrimSpace(ipAddress), 64),
+		ExpiresAt:         expiresAt,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &domain.AuthResult{
+		User:      user,
+		Workspace: ws,
+		RawToken:  rawToken,
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+func normalizeAndValidateEmail(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" || len(trimmed) > 254 {
+		return "", fmt.Errorf("%w: e-mail inválido", domain.ErrInvalidInput)
+	}
+
+	parsed, err := mail.ParseAddress(trimmed)
+	if err != nil || parsed.Address != trimmed {
+		return "", fmt.Errorf("%w: e-mail inválido", domain.ErrInvalidInput)
+	}
+
+	parts := strings.Split(trimmed, "@")
+	if len(parts) != 2 || parts[0] == "" || !strings.Contains(parts[1], ".") {
+		return "", fmt.Errorf("%w: e-mail inválido", domain.ErrInvalidInput)
+	}
+	return trimmed, nil
+}
+
+func validatePasswordStrength(password string) error {
+	length := len([]rune(password))
+	if length < minPasswordLength {
+		return fmt.Errorf("%w: a senha deve ter no mínimo %d caracteres", domain.ErrInvalidInput, minPasswordLength)
+	}
+	if length > maxPasswordLength {
+		return fmt.Errorf("%w: a senha deve ter no máximo %d caracteres", domain.ErrInvalidInput, maxPasswordLength)
+	}
+
+	var hasLetter, hasDigit bool
+	for _, r := range password {
+		if unicode.IsLetter(r) {
+			hasLetter = true
+		}
+		if unicode.IsDigit(r) {
+			hasDigit = true
+		}
+	}
+	if !hasLetter || !hasDigit {
+		return fmt.Errorf("%w: a senha deve conter pelo menos uma letra e um número", domain.ErrInvalidInput)
+	}
+	return nil
+}
+
+func buildPersonalWorkspaceSlug(name string) (string, error) {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+
+	base := strings.Trim(b.String(), "-")
+	if base == "" {
+		base = "workspace"
+	}
+
+	suffixBytes := make([]byte, 4)
+	if _, err := rand.Read(suffixBytes); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%s", base, hex.EncodeToString(suffixBytes)), nil
+}
+
+func truncateString(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
+}

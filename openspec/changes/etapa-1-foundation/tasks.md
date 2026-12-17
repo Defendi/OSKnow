@@ -7,7 +7,7 @@
 
 ## 2. Microsserviço `auth` e `gateway` (Cookies `HttpOnly` e SSO Google)
 
-- [ ] 2.1 Implementar cadastro/login local com hash seguro de senha, mensagem genérica de erro e throttling progressivo (5 falhas/15min), verificando com testes unitários em `go test`.
+- [x] 2.1 Implementar cadastro/login local com hash seguro de senha, mensagem genérica de erro e throttling progressivo (5 falhas/15min), verificando com testes unitários em `go test`.
 - [ ] 2.2 Implementar fluxo OAuth 2.0 / OIDC Google exigindo `email_verified = true`, criação automática de conta/Workspace pessoal no 1º acesso e emissão/revogação de cookie `HttpOnly + Secure + SameSite=Lax`, verificando com testes unitários e mock OIDC.
 - [ ] 2.3 Implementar `gateway` com validação de sessão, preservação de URL de retorno no redirecionamento, propagação de `correlation_id` e isolamento de contexto `tenant_id`, verificando com testes de integração HTTP.
 

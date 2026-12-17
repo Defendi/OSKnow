@@ -1,9 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/osknow/osknow/services/auth/internal/application"
+	"github.com/osknow/osknow/services/auth/internal/infrastructure"
 	"github.com/osknow/osknow/services/auth/internal/presentation"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
@@ -27,15 +34,31 @@ func main() {
 
 	logger := httpx.NewLogger(cfg.ServiceName, cfg.LogLevel)
 
-	pgCheck, err := health.TCPCheckFromURL(cfg.Require("DATABASE_URL"), "5432")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, cfg.Require("DATABASE_URL"))
 	if err != nil {
-		logger.Error("invalid database configuration", "error", err)
+		logger.Error("failed to create postgres pool", "error", err)
 		os.Exit(1)
 	}
+	defer pool.Close()
 
-	router := presentation.NewRouter(map[string]health.DependencyCheck{
-		"postgres": pgCheck,
-	})
+	repo := infrastructure.NewPostgresAuthRepository(pool)
+	hasher := infrastructure.NewArgon2idPasswordHasher()
+	tokens := infrastructure.NewSecureTokenGenerator()
+	authService := application.NewAuthService(repo, hasher, tokens)
+
+	cookieSecure := !strings.EqualFold(strings.TrimSpace(os.Getenv("COOKIE_SECURE")), "false")
+	authHandler := presentation.NewAuthHandler(authService, cookieSecure, logger)
+
+	checks := map[string]health.DependencyCheck{
+		"postgres": func(checkCtx context.Context) error {
+			return pool.Ping(checkCtx)
+		},
+	}
+
+	router := presentation.NewRouter(checks, authHandler)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
 		logger.Error("server exited with error", "error", err)

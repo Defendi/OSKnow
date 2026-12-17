@@ -59,6 +59,7 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI}
       SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
     ports:
       - "${AUTH_PORT:-8081}:8081"
     depends_on:
