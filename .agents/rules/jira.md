@@ -1,8 +1,8 @@
 # Regras de Governança do Jira
 
 ## 1. Rastreabilidade
-- Todo código de produção, documentos de arquitetura, especificações e planos de teste devem ser rastreáveis a uma issue do Jira (`MCPS-xxx`).
-- Branches, commits e pull requests devem conter o prefixo ou referenciar a chave da issue: `feat(MCPS-123): ...`.
+- Todo código de produção, documentos de arquitetura, especificações e planos de teste devem ser rastreáveis a uma issue do Jira (`OSK-xxx`).
+- Branches, commits e pull requests devem conter o prefixo ou referenciar a chave da issue: `feat(OSK-123): ...`.
 
 ## 2. Governança de Status
 - As transições devem refletir estritamente o progresso real de acordo com `.agents/rules/jira-card-lifecycle.md`.

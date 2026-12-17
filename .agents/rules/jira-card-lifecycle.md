@@ -37,22 +37,27 @@ flowchart TD
     ProntoRelease -->|Tag & Changelog Concluídos| Concluido["12. Concluído\n(Fechamento do Card)"]
 ```
 
-| Ordem | Status Canônico no Jira | Agente Responsável | Artefato de Entrada | Trabalho Executado | Critério de Saída (DoD da Etapa) |
-|:---:|:------------------------ |:------------------ |:------------------- |:------------------ |:-------------------------------- |
-| **1** | **Backlog** | *Humano / Triage* | Ideia ou Demanda Bruta | Triagem inicial e priorização da demanda | Card aceito para especificação formal |
-| **2** | **Em Refinamento** | `po` | Card Bruto | Brainstorming com stakeholder + Regras de negócio | PRD aprovado em `docs/prds/PRD-NNN.md` |
-| **3** | **Em Arquitetura** | `architect` | PRD aprovado | Modelagem de dados, limites de sistema e ADRs | TRD atualizado em `docs/trd.md` + ADRs |
-| **4** | **Em Planejamento** | `planner` | PRD + TRD | Quebra técnica detalhada e cenários executáveis | OpenSPEC em `docs/specs/` + Tasks no Jira |
-| **5** | **A Fazer** | *(Fila de Espera)* | OpenSPEC validado | Aguardando capacidade de desenvolvimento | Alocação do card para o desenvolvedor |
-| **6** | **Em Desenvolvimento** | `developer` | OpenSPEC | Implementação do código + testes unitários | Build passando e testes unitários 100% |
-| **7** | **Em Review** | `reviewer` | PR / Git Diff | Revisão de padrões, clean code e arquitetura | Aprovação do Review Gate sem ressalvas |
-| **8** | **Em Segurança** | `security` | Código em Review | Auditoria SAST, segredos e dependências | Aprovação do Security Gate sem vulnerabilidades |
-| **9** | **Em Testes** | `tester` | Branch com build | Suíte hermética completa, lint, tipos e testes | 100% testes verdes (Testing Gate) |
-| **10** | **Em Documentação** | `documentation` | Código validado | Atualização de docs, README e referências | Docs sincronizados com a codebase real |
-| **11** | **Pronto para Release** | `release` | Docs sincronizados | Versionamento semântico (SemVer), tags e release notes | Tag criada e release notes publicadas |
-| **12** | **Concluído** | *Sistema / Release* | Release finalizada e runtime 100% operacional | Encerramento do ciclo de vida | Entrega 100% integrada e comprovadamente operacional em runtime real no sistema alvo |
+| Ordem | Status Canônico | Status / Transição no Board `OSK` | Agente Responsável | Artefato de Entrada | Trabalho Executado | Critério de Saída (DoD da Etapa) |
+|:---:|:------------------------ |:---------------------------------- |:------------------ |:------------------- |:------------------ |:-------------------------------- |
+| **1** | **Backlog** | `Backlog` (ID `11`) | *Humano / Triage* | Ideia ou Demanda Bruta | Triagem inicial e priorização da demanda | Card aceito para especificação formal |
+| **2** | **Em Refinamento** | `Backlog` (ID `11`) | `po` | Card Bruto | Brainstorming com stakeholder + Regras de negócio | PRD aprovado em `docs/prds/PRD-NNN.md` |
+| **3** | **Em Arquitetura** | `Backlog` (ID `11`) | `architect` | PRD aprovado | Modelagem de dados, limites de sistema e ADRs | TRD atualizado em `docs/trd.md` + ADRs |
+| **4** | **Em Planejamento** | `Backlog` (ID `11`) | `planner` | PRD + TRD | Quebra técnica detalhada e cenários executáveis | OpenSPEC em `docs/specs/` + Tasks no Jira |
+| **5** | **A Fazer** | `A fazer` (ID `21`) | *(Fila de Espera)* | OpenSPEC validado | Aguardando capacidade de desenvolvimento | Alocação do card para o desenvolvedor |
+| **6** | **Em Desenvolvimento** | `Fazendo` (ID `31`) | `developer` | OpenSPEC | Implementação do código + testes unitários | Build passando e testes unitários 100% |
+| **7** | **Em Review** | `Review` (ID `41`) | `reviewer` | PR / Git Diff | Revisão de padrões, clean code e arquitetura | Aprovação do Review Gate sem ressalvas |
+| **8** | **Em Segurança** | `Review` (ID `41`) | `security` | Código em Review | Auditoria SAST, segredos e dependências | Aprovação do Security Gate sem vulnerabilidades |
+| **9** | **Em Testes** | `Testar` (ID `51`) | `tester` | Branch com build | Suíte hermética completa, lint, tipos e testes | 100% testes verdes (Testing Gate) |
+| **10** | **Em Documentação** | `Testar` (ID `51`) | `documentation` | Código validado | Atualização de docs, README e referências | Docs sincronizados com a codebase real |
+| **11** | **Pronto para Release** | `Feito` (ID `61`) *(após release)* | `release` | Docs sincronizados | Versionamento semântico (SemVer), tags e release notes | Tag criada e release notes publicadas |
+| **12** | **Concluído** | `Feito` (ID `61`) | *Sistema / Release* | Release finalizada e runtime 100% operacional | Encerramento do ciclo de vida | Entrega 100% integrada e comprovadamente operacional em runtime real no sistema alvo |
 
-> **Nota de Resolução de IDs de Transição:** Cada espaço e projeto no Jira possui IDs numéricos próprios de status e transições. O agente deve inspecionar as transições disponíveis dinamicamente via MCP Atlassian (`getTransitionsForJiraIssue`) ou REST API (`/rest/api/3/issue/{key}/transitions`) para resolver o ID correspondente ao status canônico desejado.
+> **Nota de Resolução de IDs de Transição:** Cada espaço e projeto no Jira possui IDs numéricos próprios de status e transições. O agente deve inspecionar as transições disponíveis dinamicamente via MCP Atlassian (`getTransitionsForJiraIssue`) ou REST API (`/rest/api/3/issue/{key}/transitions`) para resolver o ID correspondente ao status desejado.
+
+> **Fluxo Oficial de Transições no Board `OSK`:**
+> **`Backlog` (`11`) → `A fazer` (`21`) → `Fazendo` (`31`) → `Review` (`41`) → `Testar` (`51`) → `Feito` (`61`)**
+>
+> - Enquanto um card executa sub-etapas dentro da mesma coluna do board `OSK` (ex.: `Review` e `Em Segurança` em `Review`, ou `Em Testes` e `Em Documentação` em `Testar`), o agente registra o avanço via comentário obrigatório no Jira e só move para **`Feito` (`61`)** após 100% de validação em runtime real e fechamento da release/documentação.
 
 ---
 

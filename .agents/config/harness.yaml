@@ -5,8 +5,12 @@ project:
   name: "OSKnow"
   description: "Plataforma open source de infraestrutura de conhecimento para humanos e agentes de IA (Open Source Knowledge)"
   language: "typescript"
+  languages:
+    - "typescript"
+    - "go"
+    - "python"
   language_version: ">=20"
-  framework: "React + Vite (Clipper/Web); Backend a definir na arquitetura"
+  framework: "HTML5 + TypeScript / React + Vite (Backoffice e Clipper); Go (Core, Gateway, Auth, Management API); Python FastAPI + FastMCP (Ingestion, Search, MCP)"
 
 jira:
   enabled: true
@@ -15,7 +19,7 @@ jira:
   user: "mygotryx@gmail.com"
 
 github:
-  repository: ""
+  repository: "Defendi/OSKnow"
 
 documentation:
   root: docs

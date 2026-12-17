@@ -36,7 +36,13 @@ quality_gates:
   implementation:
     - "pnpm biome check src/ tests/"
     - "pnpm tsc --noEmit"
+    - "go vet ./... && go test ./..."
+    - "ruff check . && pytest"
   testing:
     - "pnpm test:coverage"
+    - "go test -race -cover ./..."
+    - "pytest"
   security:
     - "pnpm audit --audit-level=high"
+    - "govulncheck ./..."
+    - "pip-audit"

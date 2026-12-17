@@ -1,12 +1,29 @@
 # Estado do Projeto — OSKnow
 
-- **Fase Atual:** Etapa 0 — Harness (Concluída)
-- **Próxima Fase:** Etapa 1 — Discovery & Architecture (Definição de Stack Backend, Modelo de Dados e Contratos)
+- **Fase Atual:** Planejamento & Especificação Concluídos (`PRD-001..006` prontos, `TRD-001..005`, `ADR-0001..0003`, OpenSPEC `etapa-1`..`etapa-5` e Jira `OSK-1`..`OSK-48`)
+- **Próxima Fase:** Etapa 1 — Execução Autônoma (`OSK-7` / `[E1-T01]` em diante)
 - **Jira:** Projeto `OSK` (`https://mygotryx.atlassian.net/jira/software/projects/OSK/boards/74`)
-- **Perfil de Linguagem Inicial:** `typescript` (Clipper/Web)
-- **GitHub:** Pendente de vinculação após criação inicial
+- **Licença:** MIT (`ADR-0003`)
+- **Stack e Infraestrutura Definidas (`ADR-0001`, `ADR-0002`, `ADR-0003`):**
+  - **Frontend (`Backoffice` e `Clipper`):** HTML5 + TypeScript (React, Tailwind CSS, Vite, Manifest V3, IndexedDB)
+  - **Backend Core, Gateway, Auth/SSO e API de Gerenciamento de Microsserviços:** Go (Golang) em containers Docker; sessão web via cookies `HttpOnly` + `Secure` + `SameSite=Lax`
+  - **Backend de Ingestão/Processamento, Search e MCP Server:** Python (`FastAPI` + `FastMCP`) em containers Docker
+  - **Persistência e Busca:** PostgreSQL + `pgvector` (relacional, FTS e vetorial); Filesystem (volume Docker) com adaptador plugável para S3 (`OSKnow Library`)
+  - **Mensageria Assíncrona:** RabbitMQ (instância existente no servidor)
+  - **Modelo de Dados & Acesso:** Multi-tenant (`Tenant/Workspace → Coleção → Cadernos → Documentos`), versionamento imutável em reimportações/recapturas, API Keys de Tenant (REST) e tokens granulares Usuário/Tenant por Coleção/Caderno (MCP)
+  - **Orquestração e Observabilidade:** Docker Compose, `/health`, `/metrics`, logs JSON estruturados com `correlation_id` e suporte a OpenTelemetry
+- **GitHub:** `Defendi/OSKnow` (`git@github.com:Defendi/OSKnow.git`)
+
+## Marcos Concluídos
+1. Etapa 0 — Harness concluída (`PRD-001`, `ARCH-001` inicial, governança e quality gates).
+2. `ADR-0001`: Stack em 3 ambientes, microsserviços 100% em Docker, API de gerenciamento de microsserviços, Backoffice HTML5 com SSO Google e Cadernos, e fluxo de importação de documentos (`.enex`, PDF, `.docx`/`.doc`, `.md`).
+3. `ADR-0002`: Persistência (`PostgreSQL` + `pgvector` + Filesystem/S3 plugável), Mensageria (`RabbitMQ`), Busca Híbrida e Embeddings plugáveis, Orquestração (`Docker Compose`) e Observabilidade (`/health`, `/metrics`, JSON logs, OpenTelemetry).
+4. `ADR-0003`: Modelo de dados (`Tenant/Workspace → Coleção → Cadernos → Documentos`), versionamento em reimportações/recapturas, acesso Multi-tenant, perfis distintos REST vs. MCP, sessão em cookies `HttpOnly` e licença **MIT**.
+
+5. PRDs por etapa (`PRD-002` a `PRD-006`) e TRDs por etapa (`TRD-001` a `TRD-005`) formalizados.
+6. Changes OpenSPEC (`etapa-1-foundation` a `etapa-5-maturity`) geradas e validadas (`openspec validate --strict`).
+7. Árvore Jira `OSK` criada e encadeada (`OSK-1` História, `OSK-2`..`OSK-6` Épicos, `OSK-7`..`OSK-48` Tarefas).
+8. Harness atualizado para stack poliglota (`TypeScript` + `Go` + `Python`), mapeamento de status `OSK` e repositório `Defendi/OSKnow`.
 
 ## Próximos Passos Recomendados
-1. Vincular o repositório remoto GitHub em `.agents/config/harness.yaml`.
-2. Iniciar o ciclo de Discovery e Arquitetura para formalizar as ADRs pendentes (backend, banco de dados, busca vetorial, modelo de dados e contratos REST/MCP).
-3. Criar os Épicos e Histórias iniciais no projeto Jira `OSK` correspondentes às Etapas 1 a 5.
+1. Iniciar a esteira autônoma de desenvolvimento pela tarefa **`OSK-7`** (`[E1-T01]` — Docker Compose + PostgreSQL + containers Go).

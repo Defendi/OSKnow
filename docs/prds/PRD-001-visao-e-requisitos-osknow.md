@@ -47,8 +47,9 @@ Extensão para navegadores **Chrome** e **Firefox** (WebExtensions / Manifest V3
 
 ### 3.2 OSKnow Core (Plataforma)
 Núcleo da plataforma responsável por:
-- Receber conteúdos capturados;
-- Gerenciar documentos, metadados, coleções e categorias;
+- Receber conteúdos capturados via Clipper/API;
+- **Importar documentos em lote ou individuais** a partir de arquivos e exportações externas, incluindo **Evernote (`.enex`)**, **PDF**, **Word (`.docx`/`.doc`)**, **Markdown (`.md`)** e outros formatos estruturados/textuais;
+- Gerenciar documentos, metadados, coleções, cadernos e categorias;
 - Processar conteúdo e coordenar indexação;
 - Gerenciar usuários, permissões, versionamento de documentos e relacionamentos;
 - Disponibilizar serviços para o frontend e agentes.
@@ -64,6 +65,11 @@ Mecanismo de recuperação de conhecimento com suporte previsto para busca textu
 Camada de acesso que permite a agentes externos consultar a biblioteca, pesquisar conteúdos, recuperar documentos/trechos e obter referências sem depender diretamente do banco de dados e sem exigir modelo de IA próprio no OSKnow.
 - **REST API:** integração com aplicações tradicionais, serviços e automações.
 - **MCP Server:** exposição de ferramentas de consulta e recuperação para agentes compatíveis com Model Context Protocol.
+
+### 3.6 OSKnow Web / Backoffice (Interface Humana)
+Interface web para humanos construída em **páginas HTML5**, composta por:
+- **Acesso e Autenticação:** tela de login com suporte a **SSO Google** (OAuth 2.0 / OIDC) e proteção das áreas internas;
+- **Páginas Internas em Cadernos:** visualização, navegação e leitura de documentos armazenados na `Library` organizados em **Cadernos**, permitindo consultar conteúdos, metadados, tags e realizar buscas via API do `Core`.
 
 ---
 

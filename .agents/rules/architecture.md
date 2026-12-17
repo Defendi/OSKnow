@@ -14,3 +14,8 @@
 ## 3. Arquitetura Evolutiva
 - Novos provedores (ex.: provedores adicionais de VCS ou nuvem) devem ser adicionados como plugins/adapters sem modificar implementações funcionais existentes.
 - Manter a compatibilidade retroativa para ferramentas MCP e recursos expostos a clientes de IA.
+
+## 4. Arquitetura do Backend Core (Microsserviços e Containers)
+- **Backend 100% em Microsserviços:** O `OSKnow Core` deve ser projetado e implementado integralmente como uma arquitetura de microsserviços independentes e desacoplados, cada um com responsabilidade de domínio bem delimitada.
+- **API de Gerenciamento de Microsserviços:** O sistema deve possuir uma API dedicada para orquestrar, gerenciar, monitorar o ciclo de vida, saúde (health checks) e roteamento dos microsserviços do backend.
+- **Empacotamento em Containers Docker:** Todos os microsserviços do backend e a API de gerenciamento devem ser empacotados e executados em **containers Docker** isolados, com definição reproduzível (ex.: `Dockerfile` por serviço e orquestração via Docker Compose ou equivalente definido em ADR).
