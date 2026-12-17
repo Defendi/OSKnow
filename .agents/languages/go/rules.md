@@ -1,7 +1,7 @@
 # Regras de Engenharia para Projetos Go
 
 ## 1. Toolchain Padrão
-- **Linguagem / Runtime:** `go` (`>= 1.23`), módulos Go nativos (`go.mod` / `go.sum`).
+- **Linguagem / Runtime:** `go` (`>= 1.23`), módulos Go nativos (`go.mod` / `go.sum`). Caso o host possua versão inferior a `1.23` ou não tenha as ferramentas globais no PATH, executar `go test`, `go vet`, `golangci-lint` e `govulncheck` dentro do container Docker (`golang:1.23` / `Dockerfile` de build/teste).
 - **Linter & Verificação Estática:** `golangci-lint run` e `go vet ./...`.
 - **Formatter:** `gofmt -s -w .`.
 - **Test Runner:** `go test ./...` com `-race` e `-cover` nos Quality Gates.

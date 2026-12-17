@@ -14,7 +14,7 @@ tooling:
   security_audit: pnpm audit
 
 commands:
-  install: "pnpm install --frozen-lockfile"
+  install: "pnpm install" # usar --frozen-lockfile após a geração do pnpm-lock.yaml inicial
   test: "pnpm test"
   test_coverage: "pnpm test:coverage"
   lint: "pnpm biome check src/ tests/"
