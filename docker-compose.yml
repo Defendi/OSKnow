@@ -188,6 +188,42 @@ services:
       - osknow-net
     restart: unless-stopped
 
+  ingestion-workers:
+    build:
+      context: .
+      dockerfile: services/ingestion-workers/Dockerfile
+    container_name: osknow-ingestion-workers
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
+      INGESTION_QUEUE_NAME: ${INGESTION_QUEUE_NAME:-osknow.ingestion.jobs}
+      INGESTION_DLX_NAME: ${INGESTION_DLX_NAME:-osknow.ingestion.dlx}
+      INGESTION_DLQ_NAME: ${INGESTION_DLQ_NAME:-osknow.ingestion.dlq}
+      STORAGE_ROOT: ${STORAGE_ROOT:-/var/lib/osknow/library}
+      MAX_JOB_RETRIES: ${MAX_JOB_RETRIES:-3}
+      PREFETCH_COUNT: ${PREFETCH_COUNT:-1}
+      HEALTH_PORT: ${INGESTION_WORKERS_PORT:-8084}
+    volumes:
+      - osknow_library_data:/var/lib/osknow/library
+    ports:
+      - "${INGESTION_WORKERS_PORT:-8084}:8084"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8084/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   osknow_library_data:
