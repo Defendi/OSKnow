@@ -1,0 +1,14 @@
+package domain
+
+import "errors"
+
+var (
+	ErrUnauthorized      = errors.New("usuário não autenticado")
+	ErrForbidden         = errors.New("acesso negado ao workspace")
+	ErrNotFound          = errors.New("recurso não encontrado")
+	ErrValidation        = errors.New("dados inválidos")
+	ErrConflict          = errors.New("conflito de estado")
+	ErrLastAdmin         = errors.New("não é possível remover ou rebaixar o único Administrador do workspace")
+	ErrInvalidToken      = errors.New("token de convite inválido")
+	ErrInvitationExpired = errors.New("convite expirado")
+)

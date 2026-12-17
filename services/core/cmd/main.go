@@ -7,6 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/osknow/osknow/services/core/internal/application"
+	"github.com/osknow/osknow/services/core/internal/infrastructure"
 	"github.com/osknow/osknow/services/core/internal/presentation"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
@@ -46,15 +50,27 @@ func main() {
 	}
 	logger.Info("database migrations verified", "applied", len(migRes.Applied), "skipped", len(migRes.Skipped))
 
-	pgCheck, err := health.TCPCheckFromURL(cfg.Require("DATABASE_URL"), "5432")
+	poolCtx, poolCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	pool, err := pgxpool.New(poolCtx, cfg.Require("DATABASE_URL"))
+	poolCancel()
 	if err != nil {
-		logger.Error("invalid database configuration", "error", err)
+		logger.Error("failed to create postgres pool", "error", err)
 		os.Exit(1)
 	}
+	defer pool.Close()
 
-	router := presentation.NewRouter(map[string]health.DependencyCheck{
-		"postgres": pgCheck,
-	})
+	repo := infrastructure.NewPostgresWorkspaceRepository(pool)
+	tokens := infrastructure.NewSecureTokenGenerator()
+	svc := application.NewWorkspaceService(repo, tokens)
+	handler := presentation.NewWorkspaceHandler(svc, logger)
+
+	checks := map[string]health.DependencyCheck{
+		"postgres": func(checkCtx context.Context) error {
+			return pool.Ping(checkCtx)
+		},
+	}
+
+	router := presentation.NewRouter(checks, handler, logger)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
 		logger.Error("server exited with error", "error", err)

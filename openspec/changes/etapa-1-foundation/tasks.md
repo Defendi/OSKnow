@@ -13,7 +13,7 @@
 
 ## 3. Microsserviço `core` (Multi-Tenant, Cadernos, Permissões e Versões)
 
-- [ ] 3.1 Implementar gestão de Workspaces, membros (`Administrador`/`Membro`), regra de último Administrador e convites de 7 dias com revogação imediata na remoção, verificando isolamento cross-tenant em testes de integração.
+- [x] 3.1 Implementar gestão de Workspaces, membros (`Administrador`/`Membro`), regra de último Administrador e convites de 7 dias com revogação imediata na remoção, verificando isolamento cross-tenant em testes de integração.
 - [ ] 3.2 Implementar CRUD de Coleções e Cadernos, bloqueio de vínculo cross-tenant, confirmação de exclusão de Coleção não vazia e resolução de permissões (`Leitura` vs. `Leitura e Edição`) com herança e sobrescrita, verificando com testes unitários e de integração.
 - [ ] 3.3 Implementar CRUD base de Documentos e versionamento imutável (`v1`, `v2`, ...) com validação de `base_version` (`409` em conflito), verificando preservação simultânea de `v1` e `v2` em testes de integração.
 
