@@ -4,7 +4,7 @@
 
 - [x] 1.1 Estruturar projeto `src/clipper/` com TypeScript, React, Tailwind CSS, Vite e configuração Manifest V3 para Chrome e Firefox, verificando build limpo para ambos os navegadores.
 - [x] 1.2 Implementar content scripts e extratores para `Página Completa`, `Artigo` (Readability), `Trecho Selecionado`, `Elemento Específico`, `Imagem` e `Tabela` com captura automática de URL, título, domínio e data/hora, validando com testes unitários em `Vitest`.
-- [ ] 1.3 Implementar UI de preview editável, anotações, tags, categorias, seletor de Caderno filtrado por permissão de edição, exportação local `.md` e cache offline em IndexedDB, verificando retenção e reenvio em testes unitários/simulação offline.
+- [x] 1.3 Implementar UI de preview editável, anotações, tags, categorias, seletor de Caderno filtrado por permissão de edição, exportação local `.md` e cache offline em IndexedDB, verificando retenção e reenvio em testes unitários/simulação offline.
 
 ## 2. `StorageAdapter` e Recepção de Capturas/Importações no `core` (Go)
 
