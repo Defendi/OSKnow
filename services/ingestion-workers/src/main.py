@@ -12,8 +12,9 @@ from src.config import load_settings
 from src.consumer import RabbitMQConsumer
 from src.health import create_health_app
 from src.logging_utils import configure_logging
+from src.processor import DocumentIngestionProcessor
 from src.repository import PostgresImportJobRepository
-from src.worker import DefaultJobProcessor, IngestionWorker
+from src.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,10 @@ def main() -> None:
     configure_logging(settings.log_level)
 
     repository = PostgresImportJobRepository(settings.database_url)
-    processor = DefaultJobProcessor(settings.storage_root)
+    processor = DocumentIngestionProcessor(
+        storage_root=settings.storage_root,
+        repository=repository,
+    )
     worker = IngestionWorker(
         repository=repository,
         processor=processor,

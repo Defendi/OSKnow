@@ -8,7 +8,7 @@ from typing import Protocol
 from pydantic import ValidationError
 
 from src.logging_utils import clear_correlation_id, set_correlation_id
-from src.models import IngestionJobMessage, JobProcessor
+from src.models import IngestionJobMessage, JobProcessor, PermanentParseError
 from src.repository import ImportJobRepository, sanitize_error_message
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,9 @@ class IngestionWorker:
 
             try:
                 self._processor.process(message)
+            except PermanentParseError as exc:
+                self._handle_permanent_failure(channel, delivery_tag, message, attempts, exc)
+                return
             except Exception as exc:
                 self._handle_processing_failure(channel, delivery_tag, message, attempts, exc)
                 return
@@ -122,6 +125,27 @@ class IngestionWorker:
             )
         finally:
             clear_correlation_id()
+
+    def _handle_permanent_failure(
+        self,
+        channel: ChannelAdapter,
+        delivery_tag: int,
+        message: IngestionJobMessage,
+        attempts: int,
+        exc: PermanentParseError,
+    ) -> None:
+        sanitized_error = sanitize_error_message(str(exc))
+        self._repository.mark_job_failed(message.job_id, message.batch_id, sanitized_error)
+        logger.error(
+            "job_permanent_error_moved_to_dlq",
+            extra={
+                "job_id": message.job_id,
+                "batch_id": message.batch_id,
+                "attempts": attempts,
+                "error": sanitized_error,
+            },
+        )
+        channel.basic_nack(delivery_tag=delivery_tag, requeue=False)
 
     def _handle_processing_failure(
         self,

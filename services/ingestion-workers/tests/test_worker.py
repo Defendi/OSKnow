@@ -7,7 +7,7 @@ import logging
 from io import StringIO
 
 from src.logging_utils import JsonLogFormatter
-from src.models import IngestionJobMessage
+from src.models import ExtractedDocument, IngestionJobMessage, PermanentParseError
 from src.worker import IngestionWorker
 
 
@@ -53,6 +53,13 @@ class FakeRepository:
         self.status = "erro"
         self.error_message = error_message
         self.failed_calls.append((job_id, batch_id, error_message))
+
+    def persist_extracted_documents(
+        self,
+        message: IngestionJobMessage,
+        documents: list[ExtractedDocument],
+    ) -> list[str]:
+        return [f"doc-{i}" for i in range(1, len(documents) + 1)]
 
     def ping(self) -> bool:
         return True
@@ -145,6 +152,21 @@ def test_worker_retries_until_max_attempts_then_sends_to_dlq() -> None:
     assert "secret" not in repo.error_message
     assert "postgres://[REDACTED]" in repo.error_message
     assert channel.nacked == [(1, True), (2, True), (3, False)]
+
+
+def test_worker_sends_permanent_parse_error_directly_to_dlq_without_retry() -> None:
+    repo = FakeRepository()
+    processor = RecordingProcessor(error=PermanentParseError("PDF criptografado"))
+    worker = IngestionWorker(repository=repo, processor=processor, max_job_retries=3)
+    channel = FakeChannel()
+
+    worker.handle_delivery(channel, delivery_tag=55, body=_sample_payload())
+
+    assert repo.attempts == 1
+    assert repo.status == "erro"
+    assert repo.retry_calls == []
+    assert len(repo.failed_calls) == 1
+    assert channel.nacked == [(55, False)]
 
 
 def test_worker_sends_invalid_json_directly_to_dlq() -> None:

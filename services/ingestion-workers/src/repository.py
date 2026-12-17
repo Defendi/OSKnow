@@ -13,6 +13,8 @@ from src.models import (
     STATUS_ERROR,
     STATUS_PENDING,
     STATUS_PROCESSING,
+    ExtractedDocument,
+    IngestionJobMessage,
 )
 
 _CREDENTIAL_URL_RE = re.compile(r"(postgres(?:ql)?|amqps?)://[^\s\"']+", re.IGNORECASE)
@@ -45,6 +47,14 @@ class ImportJobRepository(Protocol):
 
     def mark_job_failed(self, job_id: str, batch_id: str, error_message: str) -> None:
         """Marca o job como erro definitivo e atualiza o status consolidado do lote."""
+        ...
+
+    def persist_extracted_documents(
+        self,
+        message: IngestionJobMessage,
+        documents: list[ExtractedDocument],
+    ) -> list[str]:
+        """Persiste documentos, versões e tags extraídos dentro do workspace do job."""
         ...
 
     def ping(self) -> bool:
@@ -148,6 +158,121 @@ class PostgresImportJobRepository:
                 (STATUS_ERROR, sanitized, job_id),
             )
             self._refresh_batch_status(cur, batch_id)
+
+    def persist_extracted_documents(
+        self,
+        message: IngestionJobMessage,
+        documents: list[ExtractedDocument],
+    ) -> list[str]:
+        doc_ids: list[str] = []
+        with self._connect() as conn, conn.transaction(), conn.cursor() as cur:
+            for doc in documents:
+                cur.execute(
+                    """
+                    SELECT id, current_version
+                    FROM documents
+                    WHERE workspace_id = %s
+                      AND notebook_id = %s
+                      AND title = %s
+                      AND origin = %s
+                      AND deleted_at IS NULL
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    FOR UPDATE
+                    """,
+                    (message.workspace_id, message.notebook_id, doc.title, doc.origin),
+                )
+                existing = cur.fetchone()
+                if existing is not None:
+                    document_id = str(existing[0])
+                    next_version = int(existing[1]) + 1
+                    cur.execute(
+                        """
+                        UPDATE documents
+                        SET current_version = %s, updated_at = now()
+                        WHERE id = %s AND workspace_id = %s
+                        """,
+                        (next_version, document_id, message.workspace_id),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO documents (
+                            workspace_id, notebook_id, title, origin, current_version,
+                            author_user_id
+                        )
+                        VALUES (%s, %s, %s, %s, 1, %s)
+                        RETURNING id
+                        """,
+                        (
+                            message.workspace_id,
+                            message.notebook_id,
+                            doc.title,
+                            doc.origin,
+                            message.user_id,
+                        ),
+                    )
+                    inserted = cur.fetchone()
+                    if inserted is None:
+                        raise RuntimeError("Falha ao inserir documento extraído")
+                    document_id = str(inserted[0])
+                    next_version = 1
+
+                cur.execute(
+                    """
+                    INSERT INTO document_versions (
+                        workspace_id, document_id, version_number, title,
+                        content, content_format, origin, author_user_id
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        message.workspace_id,
+                        document_id,
+                        next_version,
+                        doc.title,
+                        doc.content,
+                        doc.content_format,
+                        doc.origin,
+                        message.user_id,
+                    ),
+                )
+
+                for tag_name in doc.tags:
+                    cur.execute(
+                        """
+                        INSERT INTO tags (workspace_id, name)
+                        VALUES (%s, %s)
+                        ON CONFLICT (workspace_id, name)
+                        DO UPDATE SET name = EXCLUDED.name
+                        RETURNING id
+                        """,
+                        (message.workspace_id, tag_name),
+                    )
+                    tag_row = cur.fetchone()
+                    if tag_row is not None:
+                        cur.execute(
+                            """
+                            INSERT INTO document_tags (workspace_id, document_id, tag_id)
+                            VALUES (%s, %s, %s)
+                            ON CONFLICT (document_id, tag_id) DO NOTHING
+                            """,
+                            (message.workspace_id, document_id, str(tag_row[0])),
+                        )
+
+                doc_ids.append(document_id)
+
+            if doc_ids:
+                cur.execute(
+                    """
+                    UPDATE import_jobs
+                    SET document_id = %s, updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (doc_ids[0], message.job_id),
+                )
+
+        return doc_ids
 
     def ping(self) -> bool:
         try:
