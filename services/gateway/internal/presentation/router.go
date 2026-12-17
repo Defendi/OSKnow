@@ -93,12 +93,22 @@ func backofficeOrFallbackHandler(validator domain.SessionValidator, logger *slog
 	}))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.URL.Path == "/login" || r.URL.Path == "/login/") && publicProxy != nil {
+		if isPublicBackofficePath(r.URL.Path) && publicProxy != nil {
 			publicProxy.ServeHTTP(w, r)
 			return
 		}
 		protectedHandler.ServeHTTP(w, r)
 	})
+}
+
+func isPublicBackofficePath(path string) bool {
+	if path == "/login" || path == "/login/" {
+		return true
+	}
+	if strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/images/") {
+		return true
+	}
+	return path == "/favicon.ico" || path == "/favicon.svg" || path == "/apple-touch-icon.png"
 }
 
 func requireSession(validator domain.SessionValidator, logger *slog.Logger, next http.Handler) http.Handler {

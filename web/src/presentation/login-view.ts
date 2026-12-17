@@ -1,0 +1,184 @@
+import { type ThemeMode, toggleTheme } from '@/application/theme';
+import { sanitizeReturnTo } from '@/domain/security';
+import { type ApiClient, ApiError } from '@/infrastructure/api-client';
+
+export interface LoginViewOptions {
+  container: HTMLElement;
+  api: ApiClient;
+  initialTheme: ThemeMode;
+  onAuthenticated: (returnTo: string) => void;
+}
+
+export function renderLoginView(options: LoginViewOptions): void {
+  const { container, api, onAuthenticated } = options;
+  let isRegisterMode = false;
+  let currentTheme: ThemeMode = options.initialTheme;
+
+  const params = new URLSearchParams(window.location.search);
+  const returnTo = sanitizeReturnTo(params.get('return_to'));
+
+  const render = (errorMessage = ''): void => {
+    container.replaceChildren();
+
+    const shell = document.createElement('main');
+    shell.className = 'login-shell';
+
+    const themeBar = document.createElement('div');
+    themeBar.className = 'login-theme-bar';
+    const themeBtn = document.createElement('button');
+    themeBtn.type = 'button';
+    themeBtn.className = 'btn btn-secondary btn-sm';
+    themeBtn.setAttribute('data-testid', 'theme-toggle');
+    themeBtn.textContent = currentTheme === 'dark' ? 'Tema Claro' : 'Tema Escuro';
+    themeBtn.addEventListener('click', () => {
+      currentTheme = toggleTheme();
+      themeBtn.textContent = currentTheme === 'dark' ? 'Tema Claro' : 'Tema Escuro';
+      logo.src =
+        currentTheme === 'dark' ? '/images/osknow-logo-dark.svg' : '/images/osknow-logo-light.svg';
+    });
+    themeBar.appendChild(themeBtn);
+    shell.appendChild(themeBar);
+
+    const card = document.createElement('section');
+    card.className = 'login-card';
+
+    const brand = document.createElement('div');
+    brand.className = 'login-brand';
+    const logo = document.createElement('img');
+    logo.src =
+      currentTheme === 'dark' ? '/images/osknow-logo-dark.svg' : '/images/osknow-logo-light.svg';
+    logo.alt = 'OSKnow';
+    const subtitle = document.createElement('p');
+    subtitle.className = 'login-subtitle';
+    subtitle.textContent = isRegisterMode
+      ? 'Crie sua conta para organizar seu conhecimento'
+      : 'Entre no seu fichário digital de conhecimento';
+    brand.append(logo, subtitle);
+    card.appendChild(brand);
+
+    if (errorMessage) {
+      const alert = document.createElement('div');
+      alert.className = 'alert alert-danger';
+      alert.setAttribute('role', 'alert');
+      alert.textContent = errorMessage;
+      card.appendChild(alert);
+    }
+
+    const googleBtn = document.createElement('a');
+    googleBtn.className = 'btn btn-secondary';
+    googleBtn.style.width = '100%';
+    googleBtn.style.marginTop = errorMessage ? '0.9rem' : '0';
+    googleBtn.href = `/auth/google/login?return_to=${encodeURIComponent(returnTo)}`;
+    googleBtn.textContent = 'Entrar com Google';
+    card.appendChild(googleBtn);
+
+    const divider = document.createElement('div');
+    divider.className = 'divider';
+    divider.textContent = 'ou continue com e-mail';
+    card.appendChild(divider);
+
+    const form = document.createElement('form');
+
+    let nameInput: HTMLInputElement | null = null;
+    if (isRegisterMode) {
+      const nameGroup = document.createElement('div');
+      nameGroup.className = 'form-group';
+      const nameLabel = document.createElement('label');
+      nameLabel.htmlFor = 'auth-name';
+      nameLabel.textContent = 'Nome completo';
+      nameInput = document.createElement('input');
+      nameInput.id = 'auth-name';
+      nameInput.type = 'text';
+      nameInput.className = 'input';
+      nameInput.required = true;
+      nameInput.autocomplete = 'name';
+      nameInput.placeholder = 'Seu nome';
+      nameGroup.append(nameLabel, nameInput);
+      form.appendChild(nameGroup);
+    }
+
+    const emailGroup = document.createElement('div');
+    emailGroup.className = 'form-group';
+    const emailLabel = document.createElement('label');
+    emailLabel.htmlFor = 'auth-email';
+    emailLabel.textContent = 'E-mail';
+    const emailInput = document.createElement('input');
+    emailInput.id = 'auth-email';
+    emailInput.type = 'email';
+    emailInput.className = 'input';
+    emailInput.required = true;
+    emailInput.autocomplete = 'email';
+    emailInput.placeholder = 'voce@exemplo.com';
+    emailGroup.append(emailLabel, emailInput);
+    form.appendChild(emailGroup);
+
+    const passGroup = document.createElement('div');
+    passGroup.className = 'form-group';
+    const passLabel = document.createElement('label');
+    passLabel.htmlFor = 'auth-password';
+    passLabel.textContent = 'Senha';
+    const passInput = document.createElement('input');
+    passInput.id = 'auth-password';
+    passInput.type = 'password';
+    passInput.className = 'input';
+    passInput.required = true;
+    passInput.minLength = 8;
+    passInput.autocomplete = isRegisterMode ? 'new-password' : 'current-password';
+    passInput.placeholder = 'Mínimo 8 caracteres';
+    passGroup.append(passLabel, passInput);
+    form.appendChild(passGroup);
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.className = 'btn btn-primary';
+    submitBtn.style.width = '100%';
+    submitBtn.textContent = isRegisterMode ? 'Criar conta' : 'Entrar';
+    form.appendChild(submitBtn);
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submitBtn.disabled = true;
+      submitBtn.textContent = isRegisterMode ? 'Criando conta...' : 'Entrando...';
+
+      try {
+        if (isRegisterMode) {
+          await api.register(
+            nameInput?.value.trim() ?? '',
+            emailInput.value.trim(),
+            passInput.value,
+          );
+        } else {
+          await api.login(emailInput.value.trim(), passInput.value);
+        }
+        onAuthenticated(returnTo);
+      } catch (err: unknown) {
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível concluir a autenticação. Tente novamente.';
+        render(message);
+      }
+    });
+
+    card.appendChild(form);
+
+    const switchBox = document.createElement('div');
+    switchBox.className = 'login-switch';
+    const switchText = document.createElement('span');
+    switchText.textContent = isRegisterMode ? 'Já possui uma conta? ' : 'Ainda não tem conta? ';
+    const switchBtn = document.createElement('button');
+    switchBtn.type = 'button';
+    switchBtn.textContent = isRegisterMode ? 'Entrar' : 'Criar conta';
+    switchBtn.addEventListener('click', () => {
+      isRegisterMode = !isRegisterMode;
+      render('');
+    });
+    switchBox.append(switchText, switchBtn);
+    card.appendChild(switchBox);
+
+    shell.appendChild(card);
+    container.appendChild(shell);
+  };
+
+  render();
+}

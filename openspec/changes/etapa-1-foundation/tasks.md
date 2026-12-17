@@ -24,5 +24,5 @@
 
 ## 5. Backoffice HTML5 + TypeScript (`web-backoffice`) e Validação Ponta a Ponta
 
-- [ ] 5.1 Implementar páginas HTML5 + TypeScript de Login (local + botão SSO Google), seletor de Workspace, listagem de Coleções/Cadernos e leitura/criação/edição de documentos com tratamento de estado vazio e `403`/`404`, verificando com `pnpm tsc --noEmit`, `pnpm biome check` e `pnpm test`.
+- [x] 5.1 Implementar páginas HTML5 + TypeScript de Login (local + botão SSO Google), seletor de Workspace, listagem de Coleções/Cadernos e leitura/criação/edição de documentos com tratamento de estado vazio e `403`/`404`, verificando com `pnpm tsc --noEmit`, `pnpm biome check` e `pnpm test`.
 - [ ] 5.2 Executar validação ponta a ponta em runtime Docker cobrindo login, Workspace pessoal, permissões `Leitura` vs. `Edição`, versionamento `v1 -> v2` e resposta consolidada da `management-api`.

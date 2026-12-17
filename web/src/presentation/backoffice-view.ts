@@ -1,0 +1,1204 @@
+import { type ThemeMode, toggleTheme } from '@/application/theme';
+import {
+  type Collection,
+  type DocumentItem,
+  type DocumentVersion,
+  type Notebook,
+  type User,
+  type Workspace,
+  canEditResource,
+} from '@/domain/models';
+import { renderSafeMarkdown } from '@/domain/security';
+import { type ApiClient, ApiError } from '@/infrastructure/api-client';
+
+const UI_STATE_KEY = 'osknow_ui_state';
+
+interface UiCollapseState {
+  sidebarCollapsed: boolean;
+  inspectorCollapsed: boolean;
+}
+
+export interface BackofficeViewOptions {
+  container: HTMLElement;
+  api: ApiClient;
+  user: User;
+  initialWorkspace: Workspace | null;
+  initialTheme: ThemeMode;
+  onLoggedOut: () => void;
+}
+
+interface BackofficeState {
+  theme: ThemeMode;
+  sidebarCollapsed: boolean;
+  inspectorCollapsed: boolean;
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  collections: Collection[];
+  notebooks: Notebook[];
+  activeCollectionId: string;
+  activeNotebookId: string;
+  documents: DocumentItem[];
+  activeDocument: DocumentItem | null;
+  versions: DocumentVersion[];
+  previewVersion: DocumentVersion | null;
+  isEditing: boolean;
+  isCreatingDoc: boolean;
+  bannerError: { status: number; message: string } | null;
+  conflictNotice: string | null;
+  searchOpen: boolean;
+  modal:
+    | { kind: 'workspace' }
+    | { kind: 'collection'; editing?: Collection }
+    | { kind: 'notebook'; collectionId: string; editing?: Notebook }
+    | { kind: 'confirm-delete-collection'; collection: Collection; notebookCount: number }
+    | null;
+}
+
+export function renderBackofficeView(options: BackofficeViewOptions): void {
+  const { container, api, user, onLoggedOut } = options;
+  const savedCollapse = loadCollapseState();
+
+  const state: BackofficeState = {
+    theme: options.initialTheme,
+    sidebarCollapsed: savedCollapse.sidebarCollapsed,
+    inspectorCollapsed: savedCollapse.inspectorCollapsed,
+    workspaces: [],
+    activeWorkspaceId: options.initialWorkspace?.id ?? '',
+    collections: [],
+    notebooks: [],
+    activeCollectionId: '',
+    activeNotebookId: '',
+    documents: [],
+    activeDocument: null,
+    versions: [],
+    previewVersion: null,
+    isEditing: false,
+    isCreatingDoc: false,
+    bannerError: null,
+    conflictNotice: null,
+    searchOpen: false,
+    modal: null,
+  };
+
+  const handleApiError = (err: unknown): void => {
+    if (err instanceof ApiError) {
+      if (err.isUnauthorized) {
+        onLoggedOut();
+        return;
+      }
+      if (err.isForbidden) {
+        state.bannerError = {
+          status: 403,
+          message: 'Acesso negado (403): você não possui permissão para acessar este recurso.',
+        };
+      } else if (err.isNotFound) {
+        state.bannerError = {
+          status: 404,
+          message: 'Recurso não encontrado ou indisponível (404).',
+        };
+      } else if (err.isConflict) {
+        state.conflictNotice =
+          'Conflito de versão (409): este documento foi atualizado por outra sessão. Recarregue a versão atual antes de salvar.';
+      } else {
+        state.bannerError = { status: err.status, message: err.message };
+      }
+    } else {
+      state.bannerError = { status: 500, message: 'Erro inesperado ao comunicar com o servidor.' };
+    }
+    render();
+  };
+
+  const loadWorkspaceData = async (workspaceId: string): Promise<void> => {
+    state.activeWorkspaceId = workspaceId;
+    state.bannerError = null;
+    state.conflictNotice = null;
+    state.activeCollectionId = '';
+    state.activeNotebookId = '';
+    state.documents = [];
+    state.activeDocument = null;
+    state.versions = [];
+    state.previewVersion = null;
+    state.isEditing = false;
+    state.isCreatingDoc = false;
+
+    try {
+      const [collections, notebooks] = await Promise.all([
+        api.listCollections(workspaceId),
+        api.listNotebooks(workspaceId),
+      ]);
+      state.collections = collections;
+      state.notebooks = notebooks;
+
+      if (collections.length > 0 && collections[0]) {
+        state.activeCollectionId = collections[0].id;
+        const firstNb = notebooks.find((nb) => nb.collection_id === state.activeCollectionId);
+        if (firstNb) {
+          await selectNotebook(firstNb.id);
+          return;
+        }
+      }
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  const selectNotebook = async (notebookId: string): Promise<void> => {
+    state.activeNotebookId = notebookId;
+    const nb = state.notebooks.find((item) => item.id === notebookId);
+    if (nb) {
+      state.activeCollectionId = nb.collection_id;
+    }
+    state.bannerError = null;
+    state.conflictNotice = null;
+    state.activeDocument = null;
+    state.versions = [];
+    state.previewVersion = null;
+    state.isEditing = false;
+    state.isCreatingDoc = false;
+
+    try {
+      state.documents = await api.listDocuments(state.activeWorkspaceId, notebookId);
+      if (state.documents.length > 0 && state.documents[0]) {
+        await selectDocument(state.documents[0].id);
+        return;
+      }
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  const selectDocument = async (documentId: string): Promise<void> => {
+    state.bannerError = null;
+    state.conflictNotice = null;
+    state.previewVersion = null;
+    state.isEditing = false;
+    state.isCreatingDoc = false;
+
+    try {
+      const [doc, versions] = await Promise.all([
+        api.getDocument(state.activeWorkspaceId, documentId),
+        api.listDocumentVersions(state.activeWorkspaceId, documentId),
+      ]);
+      state.activeDocument = doc;
+      state.versions = versions;
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  const loadVersionPreview = async (versionNumber: number): Promise<void> => {
+    if (!state.activeDocument) return;
+    try {
+      state.previewVersion = await api.getDocumentVersion(
+        state.activeWorkspaceId,
+        state.activeDocument.id,
+        versionNumber,
+      );
+      state.isEditing = false;
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      state.searchOpen = !state.searchOpen;
+      render();
+    } else if (event.key === 'Escape' && (state.searchOpen || state.modal)) {
+      state.searchOpen = false;
+      state.modal = null;
+      render();
+    }
+  };
+  window.addEventListener('keydown', onKeyDown);
+
+  const render = (): void => {
+    container.replaceChildren();
+    const layout = document.createElement('div');
+    layout.className = 'binder-layout';
+
+    layout.appendChild(buildSidebar());
+    layout.appendChild(buildMainColumn());
+    layout.appendChild(buildInspector());
+
+    container.appendChild(layout);
+
+    if (state.searchOpen) {
+      container.appendChild(buildSearchModal());
+    }
+    if (state.modal) {
+      container.appendChild(buildActionModal(state.modal));
+    }
+  };
+
+  const buildSidebar = (): HTMLElement => {
+    const sidebar = document.createElement('aside');
+    sidebar.className = `sidebar${state.sidebarCollapsed ? ' collapsed' : ''}`;
+
+    const header = document.createElement('div');
+    header.className = 'sidebar-header';
+    const brand = document.createElement('div');
+    brand.className = 'brand-row';
+    const mark = document.createElement('img');
+    mark.src = state.theme === 'dark' ? '/images/osknow-mark-dark.svg' : '/images/osknow-mark.svg';
+    mark.alt = 'OSKnow';
+    const title = document.createElement('span');
+    title.textContent = 'OSKnow';
+    brand.append(mark, title);
+    header.appendChild(brand);
+    sidebar.appendChild(header);
+
+    const wsBox = document.createElement('div');
+    wsBox.className = 'workspace-box';
+    const wsHeader = document.createElement('div');
+    wsHeader.className = 'workspace-box-header';
+    const wsLabel = document.createElement('span');
+    wsLabel.textContent = 'Workspace';
+    const newWsBtn = document.createElement('button');
+    newWsBtn.type = 'button';
+    newWsBtn.className = 'btn btn-ghost btn-sm';
+    newWsBtn.textContent = '+ Novo';
+    newWsBtn.addEventListener('click', () => {
+      state.modal = { kind: 'workspace' };
+      render();
+    });
+    wsHeader.append(wsLabel, newWsBtn);
+
+    const wsSelect = document.createElement('select');
+    wsSelect.className = 'select';
+    wsSelect.setAttribute('aria-label', 'Selecionar Workspace');
+    for (const ws of state.workspaces) {
+      const opt = document.createElement('option');
+      opt.value = ws.id;
+      opt.textContent = ws.name;
+      opt.selected = ws.id === state.activeWorkspaceId;
+      wsSelect.appendChild(opt);
+    }
+    wsSelect.addEventListener('change', () => {
+      void loadWorkspaceData(wsSelect.value);
+    });
+    wsBox.append(wsHeader, wsSelect);
+    sidebar.appendChild(wsBox);
+
+    const scroll = document.createElement('div');
+    scroll.className = 'sidebar-scroll';
+
+    const colHeader = document.createElement('div');
+    colHeader.className = 'section-header';
+    const colTitle = document.createElement('span');
+    colTitle.textContent = 'Coleções & Cadernos';
+    const addColBtn = document.createElement('button');
+    addColBtn.type = 'button';
+    addColBtn.className = 'btn btn-ghost btn-sm';
+    addColBtn.textContent = '+ Coleção';
+    addColBtn.addEventListener('click', () => {
+      state.modal = { kind: 'collection' };
+      render();
+    });
+    colHeader.append(colTitle, addColBtn);
+    scroll.appendChild(colHeader);
+
+    if (state.collections.length === 0) {
+      const noCol = document.createElement('p');
+      noCol.style.fontSize = '0.8rem';
+      noCol.style.color = 'var(--text-secondary)';
+      noCol.style.padding = '0.4rem';
+      noCol.textContent = 'Nenhuma coleção visível neste workspace.';
+      scroll.appendChild(noCol);
+    }
+
+    for (const col of state.collections) {
+      const colRow = document.createElement('div');
+      colRow.className = `tree-item${col.id === state.activeCollectionId ? ' active' : ''}`;
+
+      const colLabel = document.createElement('span');
+      colLabel.className = 'tree-item-label';
+      colLabel.textContent = col.name;
+      colRow.addEventListener('click', () => {
+        state.activeCollectionId = col.id;
+        render();
+      });
+      colRow.appendChild(colLabel);
+
+      if (canEditResource(col.effective_access)) {
+        const actions = document.createElement('span');
+        actions.style.display = 'inline-flex';
+        actions.style.gap = '2px';
+
+        const addNbBtn = document.createElement('button');
+        addNbBtn.type = 'button';
+        addNbBtn.className = 'btn btn-ghost btn-sm';
+        addNbBtn.title = 'Novo Caderno';
+        addNbBtn.textContent = '+';
+        addNbBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.modal = { kind: 'notebook', collectionId: col.id };
+          render();
+        });
+
+        const editColBtn = document.createElement('button');
+        editColBtn.type = 'button';
+        editColBtn.className = 'btn btn-ghost btn-sm';
+        editColBtn.title = 'Editar Coleção';
+        editColBtn.textContent = '✎';
+        editColBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.modal = { kind: 'collection', editing: col };
+          render();
+        });
+
+        const delColBtn = document.createElement('button');
+        delColBtn.type = 'button';
+        delColBtn.className = 'btn btn-ghost btn-sm';
+        delColBtn.title = 'Excluir Coleção';
+        delColBtn.textContent = '×';
+        delColBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const childCount = state.notebooks.filter((n) => n.collection_id === col.id).length;
+          state.modal = {
+            kind: 'confirm-delete-collection',
+            collection: col,
+            notebookCount: childCount,
+          };
+          render();
+        });
+
+        actions.append(addNbBtn, editColBtn, delColBtn);
+        colRow.appendChild(actions);
+      }
+
+      scroll.appendChild(colRow);
+
+      const childNotebooks = state.notebooks.filter((nb) => nb.collection_id === col.id);
+      if (childNotebooks.length > 0) {
+        const nbContainer = document.createElement('div');
+        nbContainer.className = 'tree-children';
+        for (const nb of childNotebooks) {
+          const nbRow = document.createElement('div');
+          nbRow.className = `tree-item${nb.id === state.activeNotebookId ? ' active' : ''}`;
+          const nbLabel = document.createElement('span');
+          nbLabel.className = 'tree-item-label';
+          nbLabel.textContent = nb.name;
+          nbRow.addEventListener('click', () => {
+            void selectNotebook(nb.id);
+          });
+          nbRow.appendChild(nbLabel);
+
+          if (canEditResource(nb.effective_access)) {
+            const editNbBtn = document.createElement('button');
+            editNbBtn.type = 'button';
+            editNbBtn.className = 'btn btn-ghost btn-sm';
+            editNbBtn.title = 'Editar Caderno';
+            editNbBtn.textContent = '✎';
+            editNbBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              state.modal = { kind: 'notebook', collectionId: col.id, editing: nb };
+              render();
+            });
+            nbRow.appendChild(editNbBtn);
+          }
+
+          nbContainer.appendChild(nbRow);
+        }
+        scroll.appendChild(nbContainer);
+      }
+    }
+
+    sidebar.appendChild(scroll);
+
+    const footer = document.createElement('div');
+    footer.className = 'sidebar-footer';
+    const userLabel = document.createElement('span');
+    userLabel.className = 'tree-item-label';
+    userLabel.textContent = user.name || user.email;
+    const logoutBtn = document.createElement('button');
+    logoutBtn.type = 'button';
+    logoutBtn.className = 'btn btn-ghost btn-sm';
+    logoutBtn.textContent = 'Sair';
+    logoutBtn.addEventListener('click', async () => {
+      try {
+        await api.logout();
+      } finally {
+        onLoggedOut();
+      }
+    });
+    footer.append(userLabel, logoutBtn);
+    sidebar.appendChild(footer);
+
+    return sidebar;
+  };
+
+  const buildMainColumn = (): HTMLElement => {
+    const main = document.createElement('main');
+    main.className = 'main-column';
+
+    const topbar = document.createElement('header');
+    topbar.className = 'topbar';
+
+    const left = document.createElement('div');
+    left.className = 'topbar-left';
+
+    const toggleSidebarBtn = document.createElement('button');
+    toggleSidebarBtn.type = 'button';
+    toggleSidebarBtn.className = 'btn btn-ghost btn-sm';
+    toggleSidebarBtn.textContent = state.sidebarCollapsed ? '☰ Abrir' : '☰';
+    toggleSidebarBtn.title = 'Alternar barra lateral';
+    toggleSidebarBtn.addEventListener('click', () => {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      saveCollapseState({
+        sidebarCollapsed: state.sidebarCollapsed,
+        inspectorCollapsed: state.inspectorCollapsed,
+      });
+      render();
+    });
+
+    const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+    const activeCol = state.collections.find((c) => c.id === state.activeCollectionId);
+    const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+
+    const breadcrumb = document.createElement('div');
+    breadcrumb.className = 'breadcrumb';
+    const parts = [activeWs?.name ?? 'Workspace'];
+    if (activeCol) parts.push(activeCol.name);
+    if (activeNb) parts.push(activeNb.name);
+    breadcrumb.textContent = parts.join(' / ');
+
+    left.append(toggleSidebarBtn, breadcrumb);
+
+    const right = document.createElement('div');
+    right.className = 'topbar-right';
+
+    const searchBtn = document.createElement('button');
+    searchBtn.type = 'button';
+    searchBtn.className = 'btn btn-secondary btn-sm';
+    searchBtn.textContent = 'Buscar (Ctrl+K)';
+    searchBtn.addEventListener('click', () => {
+      state.searchOpen = true;
+      render();
+    });
+
+    const themeBtn = document.createElement('button');
+    themeBtn.type = 'button';
+    themeBtn.className = 'btn btn-secondary btn-sm';
+    themeBtn.setAttribute('data-testid', 'theme-toggle');
+    themeBtn.textContent = state.theme === 'dark' ? 'Tema Claro' : 'Tema Escuro';
+    themeBtn.addEventListener('click', () => {
+      state.theme = toggleTheme();
+      render();
+    });
+
+    const toggleInspectorBtn = document.createElement('button');
+    toggleInspectorBtn.type = 'button';
+    toggleInspectorBtn.className = 'btn btn-ghost btn-sm';
+    toggleInspectorBtn.textContent = state.inspectorCollapsed ? 'Inspetor' : 'Ocultar';
+    toggleInspectorBtn.addEventListener('click', () => {
+      state.inspectorCollapsed = !state.inspectorCollapsed;
+      saveCollapseState({
+        sidebarCollapsed: state.sidebarCollapsed,
+        inspectorCollapsed: state.inspectorCollapsed,
+      });
+      render();
+    });
+
+    right.append(searchBtn, themeBtn, toggleInspectorBtn);
+    topbar.append(left, right);
+    main.appendChild(topbar);
+
+    const scroll = document.createElement('div');
+    scroll.className = 'editorial-scroll';
+    const containerEl = document.createElement('div');
+    containerEl.className = 'editorial-container';
+
+    if (state.bannerError) {
+      const alert = document.createElement('div');
+      alert.className = 'alert alert-danger';
+      alert.setAttribute('role', 'alert');
+      const msg = document.createElement('span');
+      msg.textContent = state.bannerError.message;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn btn-ghost btn-sm';
+      closeBtn.textContent = 'Fechar';
+      closeBtn.addEventListener('click', () => {
+        state.bannerError = null;
+        render();
+      });
+      alert.append(msg, closeBtn);
+      containerEl.appendChild(alert);
+    }
+
+    if (state.conflictNotice) {
+      const conflictAlert = document.createElement('div');
+      conflictAlert.className = 'alert alert-warning';
+      conflictAlert.setAttribute('role', 'alert');
+      const msg = document.createElement('span');
+      msg.textContent = state.conflictNotice;
+      const reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'btn btn-secondary btn-sm';
+      reloadBtn.textContent = 'Recarregar versão atual';
+      reloadBtn.addEventListener('click', () => {
+        if (state.activeDocument) {
+          void selectDocument(state.activeDocument.id);
+        }
+      });
+      conflictAlert.append(msg, reloadBtn);
+      containerEl.appendChild(conflictAlert);
+    }
+
+    if (state.collections.length === 0) {
+      containerEl.appendChild(buildEmptyCollectionsState());
+    } else if (!activeNb) {
+      const emptyNb = document.createElement('div');
+      emptyNb.className = 'empty-state';
+      const h2 = document.createElement('h2');
+      h2.textContent = 'Selecione ou crie um Caderno';
+      const p = document.createElement('p');
+      p.textContent = 'Escolha um caderno na barra lateral para visualizar seus documentos.';
+      emptyNb.append(h2, p);
+      containerEl.appendChild(emptyNb);
+    } else {
+      containerEl.appendChild(buildNotebookSection(activeNb));
+      if (state.isCreatingDoc) {
+        containerEl.appendChild(buildDocumentEditor(activeNb, null));
+      } else if (state.activeDocument) {
+        if (
+          state.isEditing &&
+          canEditResource(state.activeDocument.effective_access ?? activeNb.effective_access)
+        ) {
+          containerEl.appendChild(buildDocumentEditor(activeNb, state.activeDocument));
+        } else {
+          containerEl.appendChild(buildDocumentReader(activeNb, state.activeDocument));
+        }
+      }
+    }
+
+    scroll.appendChild(containerEl);
+    main.appendChild(scroll);
+    return main;
+  };
+
+  const buildEmptyCollectionsState = (): HTMLElement => {
+    const box = document.createElement('section');
+    box.className = 'empty-state';
+    box.setAttribute('data-testid', 'empty-collections-state');
+
+    const title = document.createElement('h2');
+    title.textContent = 'Nenhuma Coleção autorizada neste Workspace';
+    const desc = document.createElement('p');
+    desc.textContent =
+      'Você ainda não possui permissão em nenhuma Coleção deste workspace. Solicite acesso ao Administrador ou crie uma nova Coleção caso seja gestor.';
+    const createBtn = document.createElement('button');
+    createBtn.type = 'button';
+    createBtn.className = 'btn btn-primary';
+    createBtn.textContent = 'Nova Coleção';
+    createBtn.addEventListener('click', () => {
+      state.modal = { kind: 'collection' };
+      render();
+    });
+
+    box.append(title, desc, createBtn);
+    return box;
+  };
+
+  const buildNotebookSection = (notebook: Notebook): HTMLElement => {
+    const section = document.createElement('section');
+    const header = document.createElement('div');
+    header.style.display = 'flex';
+    header.style.alignItems = 'center';
+    header.style.justifyContent = 'space-between';
+    header.style.marginBottom = '0.85rem';
+    header.style.gap = '0.75rem';
+
+    const titleGroup = document.createElement('div');
+    const h2 = document.createElement('h2');
+    h2.style.margin = '0';
+    h2.style.fontSize = '1.25rem';
+    h2.textContent = notebook.name;
+
+    const canWrite = canEditResource(notebook.effective_access);
+    const permBadge = document.createElement('span');
+    permBadge.className = `badge${canWrite ? '' : ' badge-neutral'}`;
+    permBadge.textContent = canWrite ? 'Leitura e Edição' : 'Somente leitura';
+    titleGroup.append(h2, permBadge);
+
+    header.appendChild(titleGroup);
+
+    if (canWrite) {
+      const newDocBtn = document.createElement('button');
+      newDocBtn.type = 'button';
+      newDocBtn.className = 'btn btn-primary btn-sm';
+      newDocBtn.textContent = '+ Novo Documento';
+      newDocBtn.addEventListener('click', () => {
+        state.isCreatingDoc = true;
+        state.isEditing = false;
+        state.previewVersion = null;
+        render();
+      });
+      header.appendChild(newDocBtn);
+    }
+
+    section.appendChild(header);
+
+    if (state.documents.length === 0 && !state.isCreatingDoc) {
+      const emptyDocs = document.createElement('div');
+      emptyDocs.className = 'empty-state';
+      const h3 = document.createElement('h2');
+      h3.textContent = 'Caderno vazio';
+      const p = document.createElement('p');
+      p.textContent = canWrite
+        ? 'Crie o primeiro documento Markdown neste caderno.'
+        : 'Ainda não existem documentos neste caderno.';
+      emptyDocs.append(h3, p);
+      section.appendChild(emptyDocs);
+      return section;
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'doc-grid';
+    for (const doc of state.documents) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `doc-card${state.activeDocument?.id === doc.id ? ' active' : ''}`;
+      const docTitle = document.createElement('h3');
+      docTitle.className = 'doc-card-title';
+      docTitle.textContent = doc.title;
+
+      const meta = document.createElement('div');
+      meta.className = 'doc-card-meta';
+      const verBadge = document.createElement('span');
+      verBadge.className = 'badge';
+      verBadge.textContent = `v${doc.current_version}`;
+      const origin = document.createElement('span');
+      origin.textContent = doc.origin;
+      meta.append(verBadge, origin);
+
+      card.append(docTitle, meta);
+      card.addEventListener('click', () => {
+        void selectDocument(doc.id);
+      });
+      grid.appendChild(card);
+    }
+    section.appendChild(grid);
+    return section;
+  };
+
+  const buildDocumentReader = (notebook: Notebook, doc: DocumentItem): HTMLElement => {
+    const card = document.createElement('article');
+    card.className = 'editorial-card';
+
+    const viewingVersion = state.previewVersion;
+    const displayTitle = viewingVersion ? viewingVersion.title : doc.title;
+    const displayContent = viewingVersion ? viewingVersion.content : doc.content;
+    const displayVersion = viewingVersion ? viewingVersion.version_number : doc.current_version;
+
+    const top = document.createElement('div');
+    top.style.display = 'flex';
+    top.style.alignItems = 'center';
+    top.style.justifyContent = 'space-between';
+    top.style.gap = '0.75rem';
+    top.style.marginBottom = '1rem';
+
+    const badgeRow = document.createElement('div');
+    badgeRow.style.display = 'flex';
+    badgeRow.style.alignItems = 'center';
+    badgeRow.style.gap = '0.5rem';
+
+    const verBadge = document.createElement('span');
+    verBadge.className = 'badge';
+    verBadge.textContent = `v${displayVersion}`;
+    badgeRow.appendChild(verBadge);
+
+    if (viewingVersion) {
+      const histLabel = document.createElement('span');
+      histLabel.className = 'badge badge-neutral';
+      histLabel.textContent = 'Visualizando histórico imutável';
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'btn btn-ghost btn-sm';
+      backBtn.textContent = 'Voltar para versão atual';
+      backBtn.addEventListener('click', () => {
+        state.previewVersion = null;
+        render();
+      });
+      badgeRow.append(histLabel, backBtn);
+    }
+
+    top.appendChild(badgeRow);
+
+    const canWrite = canEditResource(doc.effective_access ?? notebook.effective_access);
+    if (canWrite && !viewingVersion) {
+      const actionRow = document.createElement('div');
+      actionRow.style.display = 'flex';
+      actionRow.style.gap = '0.5rem';
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-secondary btn-sm';
+      editBtn.textContent = 'Editar';
+      editBtn.addEventListener('click', () => {
+        state.isEditing = true;
+        render();
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger btn-sm';
+      delBtn.textContent = 'Excluir';
+      delBtn.addEventListener('click', async () => {
+        try {
+          await api.deleteDocument(state.activeWorkspaceId, doc.id);
+          await selectNotebook(notebook.id);
+        } catch (err: unknown) {
+          handleApiError(err);
+        }
+      });
+
+      actionRow.append(editBtn, delBtn);
+      top.appendChild(actionRow);
+    }
+
+    card.appendChild(top);
+
+    const h1 = document.createElement('h1');
+    h1.style.marginTop = '0';
+    h1.textContent = displayTitle;
+    card.appendChild(h1);
+
+    const prose = document.createElement('div');
+    prose.className = 'doc-prose';
+    prose.innerHTML = renderSafeMarkdown(displayContent);
+    card.appendChild(prose);
+
+    return card;
+  };
+
+  const buildDocumentEditor = (notebook: Notebook, doc: DocumentItem | null): HTMLElement => {
+    const card = document.createElement('section');
+    card.className = 'editorial-card';
+
+    const form = document.createElement('form');
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'form-group';
+    const titleLabel = document.createElement('label');
+    titleLabel.htmlFor = 'doc-title-input';
+    titleLabel.textContent = doc
+      ? `Título (editando base v${doc.current_version})`
+      : 'Título do novo documento';
+    const titleInput = document.createElement('input');
+    titleInput.id = 'doc-title-input';
+    titleInput.type = 'text';
+    titleInput.className = 'input';
+    titleInput.required = true;
+    titleInput.value = doc?.title ?? '';
+    titleGroup.append(titleLabel, titleInput);
+
+    const contentGroup = document.createElement('div');
+    contentGroup.className = 'form-group';
+    const contentLabel = document.createElement('label');
+    contentLabel.htmlFor = 'doc-content-input';
+    contentLabel.textContent = 'Conteúdo (Markdown / Texto)';
+    const contentInput = document.createElement('textarea');
+    contentInput.id = 'doc-content-input';
+    contentInput.className = 'textarea';
+    contentInput.required = true;
+    contentInput.value = doc?.content ?? '';
+    contentGroup.append(contentLabel, contentInput);
+
+    const actions = document.createElement('div');
+    actions.className = 'modal-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-secondary';
+    cancelBtn.textContent = 'Cancelar';
+    cancelBtn.addEventListener('click', () => {
+      state.isCreatingDoc = false;
+      state.isEditing = false;
+      render();
+    });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'btn btn-primary';
+    saveBtn.textContent = doc ? 'Salvar nova versão' : 'Criar documento';
+
+    actions.append(cancelBtn, saveBtn);
+    form.append(titleGroup, contentGroup, actions);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      saveBtn.disabled = true;
+      state.conflictNotice = null;
+      try {
+        if (doc) {
+          const updated = await api.updateDocument(state.activeWorkspaceId, doc.id, {
+            base_version: doc.current_version,
+            title: titleInput.value.trim(),
+            content: contentInput.value,
+          });
+          state.isEditing = false;
+          state.activeDocument = updated;
+          state.documents = await api.listDocuments(state.activeWorkspaceId, notebook.id);
+          state.versions = await api.listDocumentVersions(state.activeWorkspaceId, updated.id);
+          render();
+        } else {
+          const created = await api.createDocument(state.activeWorkspaceId, notebook.id, {
+            title: titleInput.value.trim(),
+            content: contentInput.value,
+          });
+          state.isCreatingDoc = false;
+          state.documents = await api.listDocuments(state.activeWorkspaceId, notebook.id);
+          await selectDocument(created.id);
+        }
+      } catch (err: unknown) {
+        saveBtn.disabled = false;
+        handleApiError(err);
+      }
+    });
+
+    card.appendChild(form);
+    return card;
+  };
+
+  const buildInspector = (): HTMLElement => {
+    const inspector = document.createElement('aside');
+    inspector.className = `inspector${state.inspectorCollapsed ? ' collapsed' : ''}`;
+
+    const metaSection = document.createElement('section');
+    metaSection.className = 'inspector-section';
+    const metaHeading = document.createElement('h3');
+    metaHeading.textContent = 'Metadados do Documento';
+    metaSection.appendChild(metaHeading);
+
+    if (!state.activeDocument) {
+      const emptyMeta = document.createElement('p');
+      emptyMeta.style.fontSize = '0.82rem';
+      emptyMeta.style.color = 'var(--text-secondary)';
+      emptyMeta.textContent = 'Selecione um documento para inspecionar metadados e versões.';
+      metaSection.appendChild(emptyMeta);
+      inspector.appendChild(metaSection);
+      return inspector;
+    }
+
+    const doc = state.activeDocument;
+    const list = document.createElement('div');
+    list.className = 'meta-list';
+
+    const rows: Array<[string, string]> = [
+      ['Versão atual', `v${doc.current_version}`],
+      ['Formato', doc.content_format],
+      ['Origem', doc.origin],
+      ['Permissão', doc.effective_access ?? 'Herdada'],
+    ];
+
+    for (const [label, value] of rows) {
+      const row = document.createElement('div');
+      row.className = 'meta-row';
+      const k = document.createElement('span');
+      k.className = 'meta-label';
+      k.textContent = label;
+      const v = document.createElement('span');
+      v.className = label === 'Versão atual' ? 'badge' : 'mono';
+      v.textContent = value;
+      row.append(k, v);
+      list.appendChild(row);
+    }
+
+    metaSection.appendChild(list);
+    inspector.appendChild(metaSection);
+
+    const verSection = document.createElement('section');
+    verSection.className = 'inspector-section';
+    const verHeading = document.createElement('h3');
+    verHeading.textContent = 'Histórico de Versões';
+    verSection.appendChild(verHeading);
+
+    for (const ver of state.versions) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      const isSelected = state.previewVersion?.version_number === ver.version_number;
+      item.className = `version-item${isSelected ? ' active' : ''}`;
+
+      const top = document.createElement('div');
+      top.style.display = 'flex';
+      top.style.justifyContent = 'space-between';
+      top.style.alignItems = 'center';
+      const vBadge = document.createElement('span');
+      vBadge.className = 'badge';
+      vBadge.textContent = `v${ver.version_number}`;
+      const dateSpan = document.createElement('span');
+      dateSpan.style.fontSize = '0.72rem';
+      dateSpan.style.color = 'var(--text-secondary)';
+      dateSpan.textContent = formatShortDate(ver.created_at);
+      top.append(vBadge, dateSpan);
+
+      const vTitle = document.createElement('span');
+      vTitle.style.fontSize = '0.82rem';
+      vTitle.style.fontWeight = '500';
+      vTitle.textContent = ver.title;
+
+      item.append(top, vTitle);
+      item.addEventListener('click', () => {
+        void loadVersionPreview(ver.version_number);
+      });
+      verSection.appendChild(item);
+    }
+
+    inspector.appendChild(verSection);
+    return inspector;
+  };
+
+  const buildSearchModal = (): HTMLElement => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        state.searchOpen = false;
+        render();
+      }
+    });
+
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+
+    const input = document.createElement('input');
+    input.type = 'search';
+    input.className = 'input';
+    input.placeholder = 'Buscar coleções, cadernos ou documentos...';
+
+    const resultsBox = document.createElement('div');
+    resultsBox.style.maxHeight = '260px';
+    resultsBox.style.overflowY = 'auto';
+
+    const renderResults = (query: string): void => {
+      resultsBox.replaceChildren();
+      const q = query.trim().toLowerCase();
+
+      for (const nb of state.notebooks) {
+        if (q && !nb.name.toLowerCase().includes(q)) continue;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tree-item';
+        btn.style.width = '100%';
+        btn.style.background = 'none';
+        btn.textContent = `Caderno: ${nb.name}`;
+        btn.addEventListener('click', () => {
+          state.searchOpen = false;
+          void selectNotebook(nb.id);
+        });
+        resultsBox.appendChild(btn);
+      }
+
+      for (const doc of state.documents) {
+        if (q && !doc.title.toLowerCase().includes(q)) continue;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tree-item';
+        btn.style.width = '100%';
+        btn.style.background = 'none';
+        btn.textContent = `Documento: ${doc.title} (v${doc.current_version})`;
+        btn.addEventListener('click', () => {
+          state.searchOpen = false;
+          void selectDocument(doc.id);
+        });
+        resultsBox.appendChild(btn);
+      }
+    };
+
+    input.addEventListener('input', () => renderResults(input.value));
+    renderResults('');
+
+    card.append(input, resultsBox);
+    backdrop.appendChild(card);
+    setTimeout(() => input.focus(), 0);
+    return backdrop;
+  };
+
+  const buildActionModal = (modal: NonNullable<BackofficeState['modal']>): HTMLElement => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        state.modal = null;
+        render();
+      }
+    });
+
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+
+    if (modal.kind === 'confirm-delete-collection') {
+      const h3 = document.createElement('h3');
+      h3.style.margin = '0';
+      h3.textContent = 'Excluir Coleção';
+      const p = document.createElement('p');
+      p.style.margin = '0';
+      p.style.fontSize = '0.9rem';
+      p.textContent =
+        modal.notebookCount > 0
+          ? `A coleção "${modal.collection.name}" possui ${modal.notebookCount} caderno(s). Deseja realmente tentar excluí-la?`
+          : `Confirma a exclusão da coleção "${modal.collection.name}"?`;
+
+      const actions = document.createElement('div');
+      actions.className = 'modal-actions';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-secondary';
+      cancel.textContent = 'Cancelar';
+      cancel.addEventListener('click', () => {
+        state.modal = null;
+        render();
+      });
+      const confirm = document.createElement('button');
+      confirm.type = 'button';
+      confirm.className = 'btn btn-danger';
+      confirm.textContent = 'Confirmar exclusão';
+      confirm.addEventListener('click', async () => {
+        state.modal = null;
+        try {
+          await api.deleteCollection(state.activeWorkspaceId, modal.collection.id);
+          await loadWorkspaceData(state.activeWorkspaceId);
+        } catch (err: unknown) {
+          handleApiError(err);
+        }
+      });
+      actions.append(cancel, confirm);
+      card.append(h3, p, actions);
+      backdrop.appendChild(card);
+      return backdrop;
+    }
+
+    const form = document.createElement('form');
+    const h3 = document.createElement('h3');
+    h3.style.margin = '0';
+    if (modal.kind === 'workspace') {
+      h3.textContent = 'Novo Workspace';
+    } else if (modal.kind === 'collection') {
+      h3.textContent = modal.editing ? 'Editar Coleção' : 'Nova Coleção';
+    } else {
+      h3.textContent = modal.editing ? 'Editar Caderno' : 'Novo Caderno';
+    }
+
+    const nameGroup = document.createElement('div');
+    nameGroup.className = 'form-group';
+    const nameLabel = document.createElement('label');
+    nameLabel.textContent = 'Nome';
+    const nameInput = document.createElement('input');
+    nameInput.className = 'input';
+    nameInput.required = true;
+    nameInput.value =
+      modal.kind === 'collection' || modal.kind === 'notebook' ? (modal.editing?.name ?? '') : '';
+    nameGroup.append(nameLabel, nameInput);
+
+    form.append(h3, nameGroup);
+
+    const actions = document.createElement('div');
+    actions.className = 'modal-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-secondary';
+    cancel.textContent = 'Cancelar';
+    cancel.addEventListener('click', () => {
+      state.modal = null;
+      render();
+    });
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'btn btn-primary';
+    save.textContent = 'Salvar';
+    actions.append(cancel, save);
+    form.appendChild(actions);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = nameInput.value.trim();
+      if (!name) return;
+      state.modal = null;
+      try {
+        if (modal.kind === 'workspace') {
+          const ws = await api.createWorkspace(name);
+          state.workspaces = await api.listWorkspaces();
+          await loadWorkspaceData(ws.id);
+        } else if (modal.kind === 'collection') {
+          if (modal.editing) {
+            await api.updateCollection(state.activeWorkspaceId, modal.editing.id, name);
+          } else {
+            await api.createCollection(state.activeWorkspaceId, name);
+          }
+          await loadWorkspaceData(state.activeWorkspaceId);
+        } else {
+          if (modal.editing) {
+            await api.updateNotebook(state.activeWorkspaceId, modal.editing.id, name);
+          } else {
+            await api.createNotebook(state.activeWorkspaceId, modal.collectionId, name);
+          }
+          await loadWorkspaceData(state.activeWorkspaceId);
+        }
+      } catch (err: unknown) {
+        handleApiError(err);
+      }
+    });
+
+    card.appendChild(form);
+    backdrop.appendChild(card);
+    setTimeout(() => nameInput.focus(), 0);
+    return backdrop;
+  };
+
+  const bootstrap = async (): Promise<void> => {
+    try {
+      state.workspaces = await api.listWorkspaces();
+      if (!state.activeWorkspaceId && state.workspaces[0]) {
+        state.activeWorkspaceId = state.workspaces[0].id;
+      }
+      if (state.activeWorkspaceId) {
+        await loadWorkspaceData(state.activeWorkspaceId);
+      } else {
+        render();
+      }
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  void bootstrap();
+}
+
+function loadCollapseState(): UiCollapseState {
+  try {
+    const raw = window.localStorage.getItem(UI_STATE_KEY);
+    if (!raw) return { sidebarCollapsed: false, inspectorCollapsed: false };
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null) {
+      const record = parsed as Record<string, unknown>;
+      return {
+        sidebarCollapsed: record.sidebarCollapsed === true,
+        inspectorCollapsed: record.inspectorCollapsed === true,
+      };
+    }
+  } catch {
+    // Ignora estado inválido no armazenamento local.
+  }
+  return { sidebarCollapsed: false, inspectorCollapsed: false };
+}
+
+function saveCollapseState(state: UiCollapseState): void {
+  try {
+    window.localStorage.setItem(UI_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignora falha de escrita no armazenamento local.
+  }
+}
+
+function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString('pt-BR');
+}
