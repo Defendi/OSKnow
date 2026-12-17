@@ -13,6 +13,7 @@ type RouterHandlers struct {
 	Workspace *WorkspaceHandler
 	Knowledge *KnowledgeHandler
 	Document  *DocumentHandler
+	Capture   *CaptureHandler
 }
 
 // NewRouter configura as rotas HTTP do serviço core.
@@ -20,7 +21,7 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
 
-	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil {
+	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil {
 		apiMux := http.NewServeMux()
 		if handlers.Workspace != nil {
 			apiMux.HandleFunc("GET /api/v1/workspaces", handlers.Workspace.ListWorkspaces)
@@ -62,6 +63,11 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}", handlers.Document.DeleteDocument)
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions", handlers.Document.ListDocumentVersions)
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions/{versionNumber}", handlers.Document.GetDocumentVersion)
+		}
+		if handlers.Capture != nil {
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/clipper/captures", handlers.Capture.SubmitClipperCapture)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/notebooks/{notebookID}/imports", handlers.Capture.CreateBatchImport)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/imports/{batchID}", handlers.Capture.GetImportBatch)
 		}
 
 		writeGuard := health.WriteGuard(checks["postgres"])

@@ -11,4 +11,5 @@ var (
 	ErrLastAdmin         = errors.New("não é possível remover ou rebaixar o único Administrador do workspace")
 	ErrInvalidToken      = errors.New("token de convite inválido")
 	ErrInvitationExpired = errors.New("convite expirado")
+	ErrPayloadTooLarge   = errors.New("arquivo excede o tamanho máximo permitido")
 )

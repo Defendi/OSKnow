@@ -20,6 +20,27 @@ services:
       - osknow-net
     restart: unless-stopped
 
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: osknow-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-osknow}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-osknow_dev_pass}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
   core:
     build:
       context: .
@@ -32,12 +53,17 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
       STORAGE_DRIVER: ${STORAGE_DRIVER:-filesystem}
       STORAGE_ROOT: ${STORAGE_ROOT:-/var/lib/osknow/library}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
+      INGESTION_QUEUE_NAME: ${INGESTION_QUEUE_NAME:-osknow.ingestion.jobs}
+      MAX_IMPORT_FILE_BYTES: ${MAX_IMPORT_FILE_BYTES:-26214400}
     volumes:
       - osknow_library_data:/var/lib/osknow/library
     ports:
       - "${CORE_PORT:-8082}:8082"
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${CORE_PORT:-8082}/health >/dev/null || exit 1"]
@@ -165,6 +191,7 @@ services:
 volumes:
   postgres_data:
   osknow_library_data:
+  rabbitmq_data:
 
 networks:
   osknow-net:

@@ -9,7 +9,7 @@
 ## 2. `StorageAdapter` e Recepção de Capturas/Importações no `core` (Go)
 
 - [x] 2.1 Implementar interface `StorageAdapter` em Go com implementação padrão para Filesystem (volume Docker) e estrutura plugável para S3, validando gravação imutável por hash/ID com testes unitários.
-- [ ] 2.2 Implementar endpoints de recepção do Clipper e upload individual/em lote (`.enex`, `.pdf`, `.docx`/`.doc`, `.md`, `.txt`, `.html`) com validação de tamanho/formato, criação de `vN+1` em recapturas/reimportações e publicação de jobs no RabbitMQ, verificando com testes de integração.
+- [x] 2.2 Implementar endpoints de recepção do Clipper e upload individual/em lote (`.enex`, `.pdf`, `.docx`/`.doc`, `.md`, `.txt`, `.html`) com validação de tamanho/formato, criação de `vN+1` em recapturas/reimportações e publicação de jobs no RabbitMQ, verificando com testes de integração.
 - [ ] 2.3 Implementar endpoints e UI no `web-backoffice` para envio de lotes e acompanhamento de status (`pendente`, `processando`, `concluído`, `erro`) com reprocessamento de itens com falha, validando com testes de integração.
 
 ## 3. Workers Python de Ingestão e Parsing (`ingestion-workers`)

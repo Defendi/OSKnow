@@ -229,6 +229,8 @@ func handleDomainError(w http.ResponseWriter, r *http.Request, logger *slog.Logg
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrInvalidToken):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, domain.ErrPayloadTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, domain.ErrInvitationExpired):
 		writeError(w, http.StatusGone, err.Error())
 	case errors.Is(err, domain.ErrLastAdmin), errors.Is(err, domain.ErrConflict):

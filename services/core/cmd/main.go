@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 
 var requiredEnv = []string{
 	"DATABASE_URL",
+	"RABBITMQ_URL",
 }
 
 func resolveMigrationsDir() string {
@@ -61,28 +63,57 @@ func main() {
 	defer pool.Close()
 
 	storageCfg := storage.LoadConfigFromEnv()
-	if _, err := storage.NewStorageAdapter(storageCfg); err != nil {
+	storageAdapter, err := storage.NewStorageAdapter(storageCfg)
+	if err != nil {
 		logger.Error("failed to initialize storage adapter", "driver", storageCfg.Driver, "error", err)
 		os.Exit(1)
 	}
 	logger.Info("storage adapter initialized", "driver", storageCfg.Driver)
 
+	queueName := strings.TrimSpace(os.Getenv("INGESTION_QUEUE_NAME"))
+	if queueName == "" {
+		queueName = "osknow.ingestion.jobs"
+	}
+	rabbitPub, err := infrastructure.NewRabbitMQPublisher(cfg.Require("RABBITMQ_URL"), queueName)
+	if err != nil {
+		logger.Error("failed to initialize rabbitmq publisher", "error", err)
+		os.Exit(1)
+	}
+	defer func() { _ = rabbitPub.Close() }()
+	logger.Info("rabbitmq publisher initialized", "queue", queueName)
+
+	maxImportBytes := application.DefaultMaxImportFileBytes
+	if rawMax := strings.TrimSpace(os.Getenv("MAX_IMPORT_FILE_BYTES")); rawMax != "" {
+		parsed, parseErr := strconv.ParseInt(rawMax, 10, 64)
+		if parseErr != nil || parsed <= 0 {
+			logger.Error("invalid MAX_IMPORT_FILE_BYTES", "value", rawMax)
+			os.Exit(1)
+		}
+		maxImportBytes = parsed
+	}
+
 	wsRepo := infrastructure.NewPostgresWorkspaceRepository(pool)
 	kRepo := infrastructure.NewPostgresKnowledgeRepository(pool)
 	docRepo := infrastructure.NewPostgresDocumentRepository(pool)
+	capRepo := infrastructure.NewPostgresCaptureRepository(pool)
 	tokens := infrastructure.NewSecureTokenGenerator()
 
 	wsSvc := application.NewWorkspaceService(wsRepo, tokens)
 	kSvc := application.NewKnowledgeService(wsRepo, kRepo)
 	docSvc := application.NewDocumentService(kSvc, docRepo)
+	capSvc := application.NewCaptureService(kSvc, capRepo, storageAdapter, rabbitPub, maxImportBytes)
 
 	wsHandler := presentation.NewWorkspaceHandler(wsSvc, logger)
 	kHandler := presentation.NewKnowledgeHandler(kSvc, logger)
 	docHandler := presentation.NewDocumentHandler(docSvc, logger)
+	capHandler := presentation.NewCaptureHandler(capSvc, logger)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
 			return pool.Ping(checkCtx)
+		},
+		"rabbitmq": func(checkCtx context.Context) error {
+			return rabbitPub.Ping(checkCtx)
 		},
 	}
 
@@ -90,6 +121,7 @@ func main() {
 		Workspace: wsHandler,
 		Knowledge: kHandler,
 		Document:  docHandler,
+		Capture:   capHandler,
 	}, logger)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
