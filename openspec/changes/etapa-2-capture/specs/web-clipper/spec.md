@@ -34,3 +34,10 @@ The `OSKnow Clipper` SHALL persist unsent drafts and failed submissions in local
 #### Scenario: Retenção e reenvio após queda de rede ou sessão expirada
 - **WHEN** o envio falha por ausência de rede ou sessão expirada
 - **THEN** a captura permanece íntegra no IndexedDB local e pode ser reenviada após reconexão ou nova autenticação sem perda de dados
+
+### Requirement: Identidade visual Digital Binder e alternador de tema
+The `OSKnow Clipper` SHALL follow the Digital Binder design system (`Inter`, `JetBrains Mono`, Light `#FAF9F6` default and Dark `#141210` optional) with a persisted theme toggle in the extension interface.
+
+#### Scenario: Alternância de tema no popup do Clipper
+- **WHEN** o usuário alterna o tema Claro/Escuro no cabeçalho do Clipper
+- **THEN** o popup atualiza os tokens visuais imediatamente e preserva a escolha ao reabrir a extensão
