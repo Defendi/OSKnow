@@ -24,6 +24,7 @@
 6. Changes OpenSPEC (`etapa-1-foundation` a `etapa-5-maturity`) geradas e validadas (`openspec validate --strict`).
 7. Árvore Jira `OSK` criada e encadeada (`OSK-1` História, `OSK-2`..`OSK-6` Épicos, `OSK-7`..`OSK-48` Tarefas).
 8. Harness atualizado para stack poliglota (`TypeScript` + `Go` + `Python`), mapeamento de status `OSK` e repositório `Defendi/OSKnow`.
+9. Design System *Digital Binder* (Claro/Escuro) formalizado em `docs/design/DESIGN-SYSTEM.md`, pacote oficial de ícones em `docs/images/` e 11 boards desenhados no Penpot.
 
 ## Próximos Passos Recomendados
 1. Iniciar a esteira autônoma de desenvolvimento pela tarefa **`OSK-7`** (`[E1-T01]` — Docker Compose + PostgreSQL + containers Go).

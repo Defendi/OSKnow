@@ -57,7 +57,8 @@ A arquitetura do OSKnow separa explicitamente a **captura**, a **plataforma de c
 | **OSKnow Library (Persistência)** | Persistência estruturada de documentos, anexos, metadados e histórico | **PostgreSQL + `pgvector`** (dados/índices) e **Filesystem (volume Docker)** com adaptador plugável para **S3** (`ADR-0002`) |
 
 ### 2.1 Arquitetura do Backoffice (`OSKnow Web`)
-- **Estrutura em Páginas HTML5:** Interface web estruturada em páginas HTML5 semânticas, separando claramente a camada de acesso público/autenticação das páginas internas autenticadas, consumindo exclusivamente os endpoints da **REST API / Gateway** do `Core`.
+- **Design System & Identidade Visual:** Segue estritamente [`docs/design/DESIGN-SYSTEM.md`](../design/DESIGN-SYSTEM.md) (*Digital Binder* com Tema Claro e Tema Escuro alternáveis pelo usuário), utilizando os logos/ícones oficiais em `docs/images/` e os 11 boards de referência no Penpot.
+- **Estrutura em Páginas HTML5 e Menus:** Interface web em páginas HTML5 semânticas (`login.html`, `cadernos.html`, `documento.html`, `importar.html`, `busca.html`, `configuracoes.html`), com sidebar de Coleções/Cadernos/Tags, topbar com busca `Ctrl+K` e alternador de tema, e inspetor contextual direito, consumindo exclusivamente a **REST API / Gateway** do `Core` em Go.
 - **Autenticação e SSO Google:**
   - Página de login HTML5 com suporte a autenticação padrão (credenciais) e **SSO com Google (OAuth 2.0 / OpenID Connect)**.
   - Sessão gerenciada diretamente pelo Gateway/Auth em **Go** via **cookies `HttpOnly` + `Secure` + `SameSite=Lax`**, protegendo as rotas e páginas internas com isolamento multi-tenant.

@@ -9,8 +9,8 @@
 
 | Dimensão | Valor |
 |---|---|
-| Frontend (Web / Backoffice) | HTML5 + TypeScript (Login + SSO Google OAuth 2.0 / OIDC; visualização em Cadernos) |
-| Frontend (Clipper) | TypeScript, React, Tailwind CSS, Vite, WebExtensions (Manifest V3), IndexedDB |
+| Frontend (Web / Backoffice) | HTML5 + TypeScript (Login + SSO Google OAuth 2.0 / OIDC; visualização em Cadernos; Design System *Digital Binder* Claro/Escuro em `docs/design/DESIGN-SYSTEM.md` e ícones em `docs/images/`) |
+| Frontend (Clipper) | TypeScript, React, Tailwind CSS, Vite, WebExtensions (Manifest V3), IndexedDB (ícones em `docs/images/icons/`) |
 | Backend Core & Gerenciamento | Go (Golang) — 100% em microsserviços isolados em containers Docker |
 | Backend Ingestão, Search & MCP | Python — FastAPI + FastMCP em containers Docker separados |
 | Banco de dados relacional e vetorial | **PostgreSQL** com extensão **`pgvector`** (`ADR-0002`) |

@@ -1,7 +1,8 @@
 # Design System — OSKnow (*Digital Binder*)
 
 > **Conceito Visual:** *Digital Binder* — estética editorial acolhedora e precisa inspirada em fichários digitais de pesquisa, equilibrando leitura confortável em longas sessões com densidade informacional clara para organização em **Coleções** e **Cadernos**.  
-> **Temas Suportados:** **Tema Claro (padrão)** e **Tema Escuro (alternável pelo usuário)**, com persistência da preferência do usuário.
+> **Temas Suportados:** **Tema Claro (padrão)** e **Tema Escuro (alternável pelo usuário)**, com persistência da preferência do usuário.  
+> **Pacote de Ícones e Logos:** `docs/images/osknow-logo-light.svg`, `docs/images/osknow-logo-dark.svg`, `docs/images/osknow-mark.svg`, `docs/images/osknow-mark-dark.svg` e ícones web/extensão em `docs/images/icons/`.
 
 ---
 
@@ -111,3 +112,28 @@ O `OSKnow Clipper` (WebExtension Manifest V3 para Chrome e Firefox) adota os mes
 - **Seleção de Modo de Captura:** Abas compactas para `Página Completa`, `Artigo`, `Trecho`, `Elemento`, `Imagem` e `Tabela`.
 - **Card de Preview Editável:** Campo de título, editor limpo do conteúdo capturado, anotações pessoais, seletor de `Workspace → Coleção → Caderno` (somente Cadernos com permissão de edição) e campo de tags/categorias.
 - **Barra de Ações Inferior:** Botão secundário `Exportar .md` (download local imediato) e botão primário `Salvar no OSKnow` (ou `Salvar no Cache Local` quando offline).
+
+---
+
+## 7. Estrutura de Menus, Navegação e Referências de Desenho
+
+### 7.1 Menus e Navegação do Backoffice HTML5
+- **Menu Lateral Esquerdo (`Sidebar`, `260px`):**
+  - Topo: Marca oficial (`osknow-mark.svg` / `osknow-mark-dark.svg` + `OSKnow`), Seletor de **Workspace** (`Gotryx Lab`) e campo de busca rápida em cadernos e notas (`Ctrl+K`).
+  - Seção **`CADERNOS`** (+ ação `+ Novo Caderno`): cards com ícones coloridos por caderno (`Teal`, `Terracota`, `Slate`), destacando o caderno ativo (`#E8F3F1` no Claro; borda `#14B8A6` no Escuro).
+  - Seção **`TAGS`** / **`NOTAS`**: acesso rápido a tags (`#arquitetura`, `#busca`, `#local-first`) e lista de notas do caderno selecionado.
+  - Rodapé da Sidebar: Avatar do usuário + Workspace e atalho direto para **Configurações** (`configuracoes.html`).
+- **Barra Superior (`Topbar`, `56px–58px`):**
+  - Breadcrumb contextual (`Workspace / Cadernos / Nome do Caderno`), busca global `Ctrl+K`, indicador de estado (`Salvo na nuvem`), atalhos de **Importar Lote** (`importar.html`) / **Busca Híbrida** (`busca.html`), **Alternador de Tema (`Claro | Escuro`)** e menu de usuário.
+- **Inspetor Direito (`300px–320px`, recolhível):**
+  - Seções **`INFORMAÇÕES` / `Documento`** (com pill de versão `vN`, criado em, atualizado, autor, contagem de palavras), **`ANEXOS`** (`+` e download do arquivo original) e **`NOTAS RELACIONADAS`**.
+
+### 7.2 Referências Visuais, Mockups e Ícones Oficiais
+- **Protótipo no Penpot (`Page 1`):** 11 boards desenhados com os ícones vetoriais oficiais:
+  - *Tema Claro (7 boards):* `01. Login & SSO Google (Claro)`, `02. Cadernos & Colecoes (Claro)`, `03. Leitor de Documento (Claro - Fiel ao Mockup)`, `04. Importacao em Lote (Claro)`, `05. Busca Hibrida (Claro)`, `06. Configuracoes, API Keys & Tokens MCP (Claro)`, `07. OSKnow Clipper Popup (Claro)`.
+  - *Tema Escuro (4 boards):* `01b. Login & SSO Google (Escuro)`, `03b. Leitor de Documento (Escuro - Fiel ao Mockup)`, `06b. Configuracoes, API Keys & Tokens MCP (Escuro)`, `07b. OSKnow Clipper Popup (Escuro)`.
+- **Mockups de Referência:** `docs/images/mockup/mockup_3_digital_binder_1797527316921.jpg` (Tema Claro) e `docs/images/mockup/mockup_3_digital_binder_dark_1797527489233.jpg` (Tema Escuro).
+- **Logos, Marcas e Ícones (`docs/images/`):**
+  - Logos completos: `docs/images/osknow-logo-light.svg` (`.png`) e `docs/images/osknow-logo-dark.svg` (`.png`).
+  - Marcas/símbolos: `docs/images/osknow-mark.svg` (`.png`) e `docs/images/osknow-mark-dark.svg` (`.png`).
+  - Favicons e ícones de extensão (`OSKnow Clipper`): `docs/images/icons/favicon.svg`, `favicon.ico`, `apple-touch-icon.png` e `icon-16.png` a `icon-512.png`.
