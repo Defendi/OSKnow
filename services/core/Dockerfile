@@ -1,7 +1,7 @@
 FROM golang:1.23-alpine AS builder
 
 WORKDIR /src
-COPY services/go.mod ./
+COPY services/go.mod services/go.sum ./
 COPY services/shared ./shared
 COPY services/core ./core
 
@@ -17,6 +17,7 @@ USER appuser
 WORKDIR /app
 
 COPY --from=builder /out/core /app/core
+COPY migrations /app/migrations
 
 EXPOSE 8082
 

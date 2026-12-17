@@ -3,7 +3,7 @@
 ## 1. Infraestrutura Base, Banco de Dados e Docker
 
 - [x] 1.1 Configurar `docker-compose.yml`, variáveis `.env.example` (cobertas por `.gitignore`) e containers base para PostgreSQL e serviços Go, verificando subida saudável com `docker compose up -d` e `/health` do banco.
-- [ ] 1.2 Criar migrações SQL iniciais no PostgreSQL para `users`, `oauth_identities`, `sessions`, `workspaces`, `workspace_members`, `invitations`, `collections`, `notebooks`, `permissions`, `documents`, `document_versions` e `tags`, verificando aplicação limpa das migrações.
+- [x] 1.2 Criar migrações SQL iniciais no PostgreSQL para `users`, `oauth_identities`, `sessions`, `workspaces`, `workspace_members`, `invitations`, `collections`, `notebooks`, `permissions`, `documents`, `document_versions` e `tags`, verificando aplicação limpa das migrações.
 
 ## 2. Microsserviço `auth` e `gateway` (Cookies `HttpOnly` e SSO Google)
 
