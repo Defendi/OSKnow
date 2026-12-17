@@ -30,6 +30,10 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: ${CORE_PORT:-8082}
       DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-filesystem}
+      STORAGE_ROOT: ${STORAGE_ROOT:-/var/lib/osknow/library}
+    volumes:
+      - osknow_library_data:/var/lib/osknow/library
     ports:
       - "${CORE_PORT:-8082}:8082"
     depends_on:
@@ -160,6 +164,7 @@ services:
 
 volumes:
   postgres_data:
+  osknow_library_data:
 
 networks:
   osknow-net:

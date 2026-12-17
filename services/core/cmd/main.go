@@ -16,6 +16,7 @@ import (
 	"github.com/osknow/osknow/services/shared/health"
 	"github.com/osknow/osknow/services/shared/httpx"
 	"github.com/osknow/osknow/services/shared/migrate"
+	"github.com/osknow/osknow/services/shared/storage"
 )
 
 var requiredEnv = []string{
@@ -58,6 +59,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+
+	storageCfg := storage.LoadConfigFromEnv()
+	if _, err := storage.NewStorageAdapter(storageCfg); err != nil {
+		logger.Error("failed to initialize storage adapter", "driver", storageCfg.Driver, "error", err)
+		os.Exit(1)
+	}
+	logger.Info("storage adapter initialized", "driver", storageCfg.Driver)
 
 	wsRepo := infrastructure.NewPostgresWorkspaceRepository(pool)
 	kRepo := infrastructure.NewPostgresKnowledgeRepository(pool)

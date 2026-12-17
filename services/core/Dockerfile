@@ -11,7 +11,9 @@ FROM alpine:3.20
 
 RUN apk add --no-cache ca-certificates \
     && addgroup -S appgroup \
-    && adduser -S appuser -G appgroup
+    && adduser -S appuser -G appgroup \
+    && mkdir -p /var/lib/osknow/library \
+    && chown -R appuser:appgroup /var/lib/osknow/library
 
 USER appuser
 WORKDIR /app
