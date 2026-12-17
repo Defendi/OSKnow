@@ -18,6 +18,10 @@ func NewRouter(checks map[string]health.DependencyCheck, authHandler *AuthHandle
 		mux.HandleFunc("/auth/logout", authHandler.Logout)
 		mux.HandleFunc("/auth/me", authHandler.Me)
 		mux.HandleFunc("/auth/session", authHandler.Me)
+		mux.HandleFunc("/auth/google/login", authHandler.GoogleLogin)
+		mux.HandleFunc("/auth/oauth/google/login", authHandler.GoogleLogin)
+		mux.HandleFunc("/auth/google/callback", authHandler.GoogleCallback)
+		mux.HandleFunc("/auth/oauth/google/callback", authHandler.GoogleCallback)
 	}
 
 	return mux

@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	sessionCookieName = "osknow_session"
-	maxJSONBodyBytes  = 1 << 20 // 1 MiB
+	sessionCookieName    = "osknow_session"
+	oauthStateCookieName = "osknow_oauth_state"
+	maxJSONBodyBytes     = 1 << 20 // 1 MiB
 )
 
 // AuthUseCases define a interface de casos de uso consumida pelos handlers HTTP.
@@ -28,6 +29,8 @@ type AuthUseCases interface {
 	Login(ctx context.Context, input application.LoginInput) (*domain.AuthResult, error)
 	Logout(ctx context.Context, rawToken string) error
 	GetSession(ctx context.Context, rawToken string) (*domain.SessionInfo, error)
+	StartGoogleLogin(returnTo string) (authURL string, stateCookieValue string, expiresAt time.Time, err error)
+	CompleteGoogleLogin(ctx context.Context, queryState, cookieValue, code, oauthError, userAgent, ipAddress string) (*domain.AuthResult, string, error)
 }
 
 // AuthHandler expõe os endpoints HTTP de autenticação local e sessão.
@@ -177,6 +180,77 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+// GoogleLogin processa GET /auth/google/login iniciando o fluxo OAuth 2.0 / OIDC.
+func (h *AuthHandler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "método não permitido")
+		return
+	}
+
+	returnTo := r.URL.Query().Get("return_to")
+	if returnTo == "" {
+		returnTo = r.URL.Query().Get("redirect_to")
+	}
+
+	authURL, stateCookie, expiresAt, err := h.service.StartGoogleLogin(returnTo)
+	if err != nil {
+		h.logger.Error("oauth_start_failed", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "autenticação Google indisponível")
+		return
+	}
+
+	h.setOAuthStateCookie(w, stateCookie, expiresAt)
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// GoogleCallback processa GET /auth/google/callback validando state, email_verified=true e emitindo sessão.
+func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "método não permitido")
+		return
+	}
+
+	q := r.URL.Query()
+	stateCookie := readCookieValue(r, oauthStateCookieName)
+	h.clearOAuthStateCookie(w)
+
+	result, returnTo, err := h.service.CompleteGoogleLogin(
+		r.Context(),
+		q.Get("state"),
+		stateCookie,
+		q.Get("code"),
+		q.Get("error"),
+		r.UserAgent(),
+		extractClientIP(r),
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrOAuthCancelled):
+			h.logger.Warn("oauth_cancelled")
+			writeError(w, http.StatusUnauthorized, "autenticação Google cancelada ou negada")
+		case errors.Is(err, domain.ErrOAuthStateInvalid):
+			h.logger.Warn("oauth_state_invalid")
+			writeError(w, http.StatusBadRequest, "estado OAuth inválido ou expirado")
+		case errors.Is(err, domain.ErrEmailNotVerified):
+			h.logger.Warn("oauth_email_not_verified")
+			writeError(w, http.StatusForbidden, "conta Google sem e-mail verificado")
+		case errors.Is(err, domain.ErrInvalidCredentials):
+			writeError(w, http.StatusUnauthorized, "credenciais inválidas")
+		case errors.Is(err, domain.ErrOAuthExchangeFailed):
+			h.logger.Error("oauth_exchange_failed", "error", err)
+			writeError(w, http.StatusBadGateway, "falha ao validar autenticação com provedor Google")
+		default:
+			h.logger.Error("oauth_callback_internal_error", "error", err)
+			writeError(w, http.StatusInternalServerError, "erro interno de autenticação")
+		}
+		return
+	}
+
+	h.setSessionCookie(w, result.RawToken, result.ExpiresAt)
+	h.logger.Info("oauth_login_succeeded", "user_id", result.User.ID, "workspace_id", result.Workspace.ID, "provider", "google")
+	http.Redirect(w, r, returnTo, http.StatusFound)
+}
+
 func (h *AuthHandler) handleAuthError(w http.ResponseWriter, err error, operation string) {
 	var rateErr *domain.RateLimitError
 	if errors.As(err, &rateErr) {
@@ -234,8 +308,42 @@ func (h *AuthHandler) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
+func (h *AuthHandler) setOAuthStateCookie(w http.ResponseWriter, value string, expiresAt time.Time) {
+	maxAge := int(time.Until(expiresAt).Seconds())
+	if maxAge < 0 {
+		maxAge = 0
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthStateCookieName,
+		Value:    value,
+		Path:     "/auth",
+		Expires:  expiresAt.UTC(),
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   h.cookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (h *AuthHandler) clearOAuthStateCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthStateCookieName,
+		Value:    "",
+		Path:     "/auth",
+		Expires:  time.Unix(0, 0).UTC(),
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   h.cookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func readSessionCookie(r *http.Request) string {
-	cookie, err := r.Cookie(sessionCookieName)
+	return readCookieValue(r, sessionCookieName)
+}
+
+func readCookieValue(r *http.Request, name string) string {
+	cookie, err := r.Cookie(name)
 	if err != nil {
 		return ""
 	}

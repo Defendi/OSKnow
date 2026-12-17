@@ -15,6 +15,13 @@ type AuthRepository interface {
 	CreateSession(ctx context.Context, params CreateSessionParams) (*Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string, now time.Time) (*SessionInfo, error)
 	RevokeSessionByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
+	FindOrCreateUserByOAuth(ctx context.Context, params OAuthIdentityParams) (*User, *Workspace, error)
+}
+
+// OAuthProvider abstrai o fluxo OAuth 2.0 / OIDC para permitir mocks herméticos e integração real.
+type OAuthProvider interface {
+	AuthCodeURL(state, nonce string) string
+	ExchangeAndFetchUserInfo(ctx context.Context, code string) (*OAuthUserInfo, error)
 }
 
 // PasswordHasher define operações de geração e verificação segura de hashes de senha.

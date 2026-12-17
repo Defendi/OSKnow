@@ -47,7 +47,15 @@ func main() {
 	repo := infrastructure.NewPostgresAuthRepository(pool)
 	hasher := infrastructure.NewArgon2idPasswordHasher()
 	tokens := infrastructure.NewSecureTokenGenerator()
-	authService := application.NewAuthService(repo, hasher, tokens)
+	googleProvider := infrastructure.NewGoogleOAuthProvider(infrastructure.GoogleOAuthConfig{
+		ClientID:     cfg.Require("GOOGLE_CLIENT_ID"),
+		ClientSecret: cfg.Require("GOOGLE_CLIENT_SECRET"),
+		RedirectURI:  cfg.Require("GOOGLE_REDIRECT_URI"),
+		AuthURL:      os.Getenv("GOOGLE_AUTH_URL"),
+		TokenURL:     os.Getenv("GOOGLE_TOKEN_URL"),
+		UserInfoURL:  os.Getenv("GOOGLE_USERINFO_URL"),
+	})
+	authService := application.NewAuthService(repo, hasher, tokens).WithOAuth(googleProvider, cfg.Require("SESSION_SECRET"))
 
 	cookieSecure := !strings.EqualFold(strings.TrimSpace(os.Getenv("COOKIE_SECURE")), "false")
 	authHandler := presentation.NewAuthHandler(authService, cookieSecure, logger)

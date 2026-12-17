@@ -2,8 +2,13 @@ package application
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/mail"
 	"strings"
@@ -22,6 +27,7 @@ const (
 	baseLockDuration       = 1 * time.Minute
 	maxLockDuration        = 15 * time.Minute
 	defaultSessionTTL      = 7 * 24 * time.Hour
+	oauthStateTTL          = 10 * time.Minute
 	dummyArgon2idHash      = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 
@@ -42,13 +48,15 @@ type LoginInput struct {
 	IPAddress string
 }
 
-// AuthService implementa os casos de uso de autenticação local e gestão de sessão.
+// AuthService implementa os casos de uso de autenticação local, SSO OAuth e gestão de sessão.
 type AuthService struct {
-	repo       domain.AuthRepository
-	hasher     domain.PasswordHasher
-	tokens     domain.TokenGenerator
-	sessionTTL time.Duration
-	now        func() time.Time
+	repo             domain.AuthRepository
+	hasher           domain.PasswordHasher
+	tokens           domain.TokenGenerator
+	oauth            domain.OAuthProvider
+	oauthStateSecret []byte
+	sessionTTL       time.Duration
+	now              func() time.Time
 }
 
 // NewAuthService cria uma instância do serviço de autenticação.
@@ -64,6 +72,16 @@ func NewAuthService(
 		sessionTTL: defaultSessionTTL,
 		now:        func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithOAuth configura o provedor OAuth/OIDC e o segredo HMAC usado para assinar o cookie de state.
+func (s *AuthService) WithOAuth(provider domain.OAuthProvider, stateSecret string) *AuthService {
+	s.oauth = provider
+	if strings.TrimSpace(stateSecret) != "" {
+		sum := sha256.Sum256([]byte(stateSecret))
+		s.oauthStateSecret = sum[:]
+	}
+	return s
 }
 
 // WithClock permite sobrescrever o relógio para testes determinísticos.
@@ -195,6 +213,186 @@ func (s *AuthService) GetSession(ctx context.Context, rawToken string) (*domain.
 		return nil, domain.ErrUnauthorized
 	}
 	return info, nil
+}
+
+type oauthStatePayload struct {
+	State    string `json:"s"`
+	Nonce    string `json:"n"`
+	ReturnTo string `json:"r"`
+	Exp      int64  `json:"e"`
+}
+
+// StartGoogleLogin inicia o fluxo OAuth 2.0 / OIDC gerando state/nonce assinados e URL de redirecionamento.
+func (s *AuthService) StartGoogleLogin(returnTo string) (string, string, time.Time, error) {
+	if s.oauth == nil || len(s.oauthStateSecret) == 0 {
+		return "", "", time.Time{}, fmt.Errorf("%w: provedor OAuth não configurado", domain.ErrOAuthExchangeFailed)
+	}
+
+	state, _, err := s.tokens.Generate()
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	nonce, _, err := s.tokens.Generate()
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+
+	expiresAt := s.now().Add(oauthStateTTL)
+	payload := oauthStatePayload{
+		State:    state,
+		Nonce:    nonce,
+		ReturnTo: SanitizeReturnTo(returnTo),
+		Exp:      expiresAt.Unix(),
+	}
+
+	cookieVal, err := s.signOAuthState(payload)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+
+	return s.oauth.AuthCodeURL(state, nonce), cookieVal, expiresAt, nil
+}
+
+// CompleteGoogleLogin valida state, troca code por userinfo, exige email_verified=true e inicia sessão.
+func (s *AuthService) CompleteGoogleLogin(
+	ctx context.Context,
+	queryState string,
+	cookieValue string,
+	code string,
+	oauthError string,
+	userAgent string,
+	ipAddress string,
+) (*domain.AuthResult, string, error) {
+	if strings.TrimSpace(oauthError) != "" {
+		return nil, "/", domain.ErrOAuthCancelled
+	}
+	if s.oauth == nil || len(s.oauthStateSecret) == 0 {
+		return nil, "/", fmt.Errorf("%w: provedor OAuth não configurado", domain.ErrOAuthExchangeFailed)
+	}
+
+	payload, err := s.verifyOAuthState(cookieValue, queryState)
+	if err != nil {
+		return nil, "/", err
+	}
+
+	if strings.TrimSpace(code) == "" {
+		return nil, "/", domain.ErrOAuthStateInvalid
+	}
+
+	userInfo, err := s.oauth.ExchangeAndFetchUserInfo(ctx, strings.TrimSpace(code))
+	if err != nil {
+		return nil, "/", err
+	}
+
+	if userInfo == nil || !userInfo.EmailVerified || strings.TrimSpace(userInfo.Sub) == "" || strings.TrimSpace(userInfo.Email) == "" {
+		return nil, "/", domain.ErrEmailNotVerified
+	}
+
+	email, err := normalizeAndValidateEmail(userInfo.Email)
+	if err != nil {
+		return nil, "/", domain.ErrEmailNotVerified
+	}
+
+	name := strings.TrimSpace(userInfo.Name)
+	if name == "" {
+		name = strings.Split(email, "@")[0]
+	}
+	if len([]rune(name)) > maxNameLength {
+		name = string([]rune(name)[:maxNameLength])
+	}
+
+	wsName := fmt.Sprintf("Workspace de %s", name)
+	wsSlug, err := buildPersonalWorkspaceSlug(name)
+	if err != nil {
+		return nil, "/", fmt.Errorf("falha ao gerar identificador de workspace: %w", err)
+	}
+
+	user, ws, err := s.repo.FindOrCreateUserByOAuth(ctx, domain.OAuthIdentityParams{
+		Provider:       "google",
+		ProviderUserID: userInfo.Sub,
+		Email:          email,
+		Name:           name,
+		EmailVerified:  true,
+		WorkspaceName:  wsName,
+		WorkspaceSlug:  wsSlug,
+	})
+	if err != nil {
+		return nil, "/", err
+	}
+
+	res, err := s.issueSession(ctx, *user, *ws, userAgent, ipAddress)
+	if err != nil {
+		return nil, "/", err
+	}
+
+	return res, SanitizeReturnTo(payload.ReturnTo), nil
+}
+
+// SanitizeReturnTo garante que o redirecionamento pós-login seja exclusivamente um caminho relativo interno seguro.
+func SanitizeReturnTo(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/\\") {
+		return "/"
+	}
+	if strings.ContainsAny(trimmed, "\r\n") {
+		return "/"
+	}
+	return trimmed
+}
+
+func (s *AuthService) signOAuthState(payload oauthStatePayload) (string, error) {
+	rawJSON, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("falha ao serializar state OAuth: %w", err)
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(rawJSON)
+	mac := hmac.New(sha256.New, s.oauthStateSecret)
+	mac.Write([]byte(encoded))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return encoded + "." + sig, nil
+}
+
+func (s *AuthService) verifyOAuthState(cookieValue, queryState string) (*oauthStatePayload, error) {
+	if strings.TrimSpace(cookieValue) == "" || strings.TrimSpace(queryState) == "" {
+		return nil, domain.ErrOAuthStateInvalid
+	}
+
+	parts := strings.Split(cookieValue, ".")
+	if len(parts) != 2 {
+		return nil, domain.ErrOAuthStateInvalid
+	}
+
+	mac := hmac.New(sha256.New, s.oauthStateSecret)
+	mac.Write([]byte(parts[0]))
+	expectedSig := mac.Sum(nil)
+
+	actualSig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(actualSig, expectedSig) {
+		return nil, domain.ErrOAuthStateInvalid
+	}
+
+	rawJSON, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, domain.ErrOAuthStateInvalid
+	}
+
+	var payload oauthStatePayload
+	if err := json.Unmarshal(rawJSON, &payload); err != nil {
+		return nil, domain.ErrOAuthStateInvalid
+	}
+
+	if payload.Exp <= s.now().Unix() {
+		return nil, domain.ErrOAuthStateInvalid
+	}
+
+	if subtle.ConstantTimeCompare([]byte(payload.State), []byte(queryState)) != 1 {
+		return nil, domain.ErrOAuthStateInvalid
+	}
+
+	return &payload, nil
 }
 
 func (s *AuthService) handleFailedLogin(ctx context.Context, user *domain.User, now time.Time) error {

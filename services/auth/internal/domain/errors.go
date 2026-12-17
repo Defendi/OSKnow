@@ -15,6 +15,14 @@ var (
 	ErrInvalidCredentials = errors.New("credenciais inválidas")
 	// ErrUnauthorized indica ausência ou invalidade de sessão ativa.
 	ErrUnauthorized = errors.New("não autorizado")
+	// ErrEmailNotVerified indica conta OAuth sem e-mail verificado.
+	ErrEmailNotVerified = errors.New("e-mail não verificado pelo provedor")
+	// ErrOAuthCancelled indica cancelamento ou negação de consentimento OAuth.
+	ErrOAuthCancelled = errors.New("autenticação OAuth cancelada")
+	// ErrOAuthStateInvalid indica state OAuth ausente, expirado ou adulterado.
+	ErrOAuthStateInvalid = errors.New("estado OAuth inválido")
+	// ErrOAuthExchangeFailed indica falha na comunicação com o provedor OAuth/OIDC.
+	ErrOAuthExchangeFailed = errors.New("falha na comunicação com o provedor OAuth")
 )
 
 // RateLimitError representa bloqueio temporário por excesso de tentativas de login.

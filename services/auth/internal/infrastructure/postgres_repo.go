@@ -343,3 +343,180 @@ func (r *PostgresAuthRepository) RevokeSessionByTokenHash(ctx context.Context, t
 	}
 	return nil
 }
+
+// FindOrCreateUserByOAuth busca a identidade OAuth ou vincula/cria usuário e workspace pessoal atomicamente.
+func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
+	ctx context.Context,
+	params domain.OAuthIdentityParams,
+) (*domain.User, *domain.Workspace, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("falha ao iniciar transação OAuth: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var user domain.User
+	err = tx.QueryRow(ctx, `
+		SELECT u.id::text, u.email, u.name, COALESCE(u.password_hash, ''), u.email_verified, u.is_active,
+		       u.failed_login_attempts, u.last_failed_login_at, u.locked_until, u.created_at, u.updated_at
+		FROM oauth_identities oi
+		JOIN users u ON u.id = oi.user_id
+		WHERE oi.provider = $1 AND oi.provider_user_id = $2
+		LIMIT 1
+	`, params.Provider, params.ProviderUserID).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Name,
+		&user.PasswordHash,
+		&user.EmailVerified,
+		&user.IsActive,
+		&user.FailedLoginAttempts,
+		&user.LastFailedLoginAt,
+		&user.LockedUntil,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+
+	if err == nil {
+		if !user.IsActive {
+			return nil, nil, domain.ErrInvalidCredentials
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE oauth_identities
+			SET email = $3, email_verified = $4, updated_at = now()
+			WHERE provider = $1 AND provider_user_id = $2
+		`, params.Provider, params.ProviderUserID, params.Email, params.EmailVerified)
+		if err != nil {
+			return nil, nil, fmt.Errorf("falha ao atualizar identidade OAuth: %w", err)
+		}
+
+		ws, err := ensurePersonalWorkspaceTx(ctx, tx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, nil, fmt.Errorf("falha ao confirmar transação OAuth: %w", err)
+		}
+		return &user, ws, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, fmt.Errorf("falha ao consultar identidade OAuth: %w", err)
+	}
+
+	// Identidade OAuth ainda não existe: tenta localizar usuário existente pelo mesmo e-mail.
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, email, name, COALESCE(password_hash, ''), email_verified, is_active,
+		       failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
+		FROM users
+		WHERE LOWER(email) = LOWER($1)
+		LIMIT 1
+	`, params.Email).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Name,
+		&user.PasswordHash,
+		&user.EmailVerified,
+		&user.IsActive,
+		&user.FailedLoginAttempts,
+		&user.LastFailedLoginAt,
+		&user.LockedUntil,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+
+	var ws *domain.Workspace
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO users (email, name, password_hash, email_verified, is_active)
+			VALUES ($1, $2, NULL, $3, true)
+			RETURNING id::text, email, name, COALESCE(password_hash, ''), email_verified, is_active,
+			          failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
+		`, params.Email, params.Name, params.EmailVerified).Scan(
+			&user.ID,
+			&user.Email,
+			&user.Name,
+			&user.PasswordHash,
+			&user.EmailVerified,
+			&user.IsActive,
+			&user.FailedLoginAttempts,
+			&user.LastFailedLoginAt,
+			&user.LockedUntil,
+			&user.CreatedAt,
+			&user.UpdatedAt,
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("falha ao criar usuário via OAuth: %w", err)
+		}
+
+		ws, err = createPersonalWorkspaceTx(ctx, tx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else if err != nil {
+		return nil, nil, fmt.Errorf("falha ao consultar usuário por e-mail no OAuth: %w", err)
+	} else {
+		if !user.IsActive {
+			return nil, nil, domain.ErrInvalidCredentials
+		}
+		if params.EmailVerified && !user.EmailVerified {
+			_, err = tx.Exec(ctx, `
+				UPDATE users SET email_verified = true, updated_at = now() WHERE id = $1::uuid
+			`, user.ID)
+			if err != nil {
+				return nil, nil, fmt.Errorf("falha ao atualizar email_verified: %w", err)
+			}
+			user.EmailVerified = true
+		}
+		ws, err = ensurePersonalWorkspaceTx(ctx, tx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO oauth_identities (user_id, provider, provider_user_id, email, email_verified)
+		VALUES ($1::uuid, $2, $3, $4, $5)
+		ON CONFLICT (provider, provider_user_id) DO NOTHING
+	`, user.ID, params.Provider, params.ProviderUserID, params.Email, params.EmailVerified)
+	if err != nil {
+		return nil, nil, fmt.Errorf("falha ao vincular identidade OAuth: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, fmt.Errorf("falha ao confirmar vínculo OAuth: %w", err)
+	}
+	return &user, ws, nil
+}
+
+func ensurePersonalWorkspaceTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, workspaceName, workspaceSlug string,
+) (*domain.Workspace, error) {
+	var existing domain.Workspace
+	err := tx.QueryRow(ctx, `
+		SELECT w.id::text, w.name, w.slug, w.is_personal, w.owner_user_id::text, wm.role, w.created_at
+		FROM workspaces w
+		JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = $1::uuid
+		WHERE w.owner_user_id = $1::uuid AND w.is_personal = true
+		ORDER BY w.created_at ASC
+		LIMIT 1
+	`, userID).Scan(
+		&existing.ID,
+		&existing.Name,
+		&existing.Slug,
+		&existing.IsPersonal,
+		&existing.OwnerUserID,
+		&existing.Role,
+		&existing.CreatedAt,
+	)
+	if err == nil {
+		return &existing, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("falha ao consultar workspace pessoal em transação: %w", err)
+	}
+	return createPersonalWorkspaceTx(ctx, tx, userID, workspaceName, workspaceSlug)
+}

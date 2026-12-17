@@ -75,3 +75,22 @@ type CreateSessionParams struct {
 	IPAddress         string
 	ExpiresAt         time.Time
 }
+
+// OAuthUserInfo representa as claims mínimas retornadas pelo provedor OIDC.
+type OAuthUserInfo struct {
+	Sub           string
+	Email         string
+	EmailVerified bool
+	Name          string
+}
+
+// OAuthIdentityParams agrupa os dados para vincular ou criar conta via SSO OAuth.
+type OAuthIdentityParams struct {
+	Provider       string
+	ProviderUserID string
+	Email          string
+	Name           string
+	EmailVerified  bool
+	WorkspaceName  string
+	WorkspaceSlug  string
+}

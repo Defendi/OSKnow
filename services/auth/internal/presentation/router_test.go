@@ -18,10 +18,12 @@ import (
 )
 
 type stubAuthUseCases struct {
-	registerFn   func(ctx context.Context, input application.RegisterInput) (*domain.AuthResult, error)
-	loginFn      func(ctx context.Context, input application.LoginInput) (*domain.AuthResult, error)
-	logoutFn     func(ctx context.Context, rawToken string) error
-	getSessionFn func(ctx context.Context, rawToken string) (*domain.SessionInfo, error)
+	registerFn       func(ctx context.Context, input application.RegisterInput) (*domain.AuthResult, error)
+	loginFn          func(ctx context.Context, input application.LoginInput) (*domain.AuthResult, error)
+	logoutFn         func(ctx context.Context, rawToken string) error
+	getSessionFn     func(ctx context.Context, rawToken string) (*domain.SessionInfo, error)
+	startGoogleFn    func(returnTo string) (string, string, time.Time, error)
+	completeGoogleFn func(ctx context.Context, queryState, cookieValue, code, oauthError, userAgent, ipAddress string) (*domain.AuthResult, string, error)
 }
 
 func (s *stubAuthUseCases) Register(ctx context.Context, input application.RegisterInput) (*domain.AuthResult, error) {
@@ -38,6 +40,14 @@ func (s *stubAuthUseCases) Logout(ctx context.Context, rawToken string) error {
 
 func (s *stubAuthUseCases) GetSession(ctx context.Context, rawToken string) (*domain.SessionInfo, error) {
 	return s.getSessionFn(ctx, rawToken)
+}
+
+func (s *stubAuthUseCases) StartGoogleLogin(returnTo string) (string, string, time.Time, error) {
+	return s.startGoogleFn(returnTo)
+}
+
+func (s *stubAuthUseCases) CompleteGoogleLogin(ctx context.Context, queryState, cookieValue, code, oauthError, userAgent, ipAddress string) (*domain.AuthResult, string, error) {
+	return s.completeGoogleFn(ctx, queryState, cookieValue, code, oauthError, userAgent, ipAddress)
 }
 
 func TestAuthHealth_OK(t *testing.T) {
@@ -232,5 +242,80 @@ func TestLogoutAndMeHandlers(t *testing.T) {
 	router.ServeHTTP(meAfterRec, meAfterReq)
 	if meAfterRec.Code != http.StatusUnauthorized {
 		t.Fatalf("esperava 401 após logout, obteve %d", meAfterRec.Code)
+	}
+}
+
+func TestGoogleOAuthHandlers_LoginAndCallback(t *testing.T) {
+	exp := time.Now().UTC().Add(10 * time.Minute)
+	stub := &stubAuthUseCases{
+		startGoogleFn: func(returnTo string) (string, string, time.Time, error) {
+			return "https://accounts.google.com/o/oauth2/v2/auth?state=st-1", "signed-state-cookie", exp, nil
+		},
+		completeGoogleFn: func(_ context.Context, queryState, cookieValue, code, oauthError, _, _ string) (*domain.AuthResult, string, error) {
+			if queryState == "bad-state" || cookieValue == "" {
+				return nil, "/", domain.ErrOAuthStateInvalid
+			}
+			if code == "unverified" {
+				return nil, "/", domain.ErrEmailNotVerified
+			}
+			return &domain.AuthResult{
+				User:      domain.User{ID: "u-sso", Email: "sso@osknow.dev"},
+				Workspace: domain.Workspace{ID: "ws-sso", IsPersonal: true, Role: "Administrador"},
+				RawToken:  "sso-session-token",
+				ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
+			}, "/docs", nil
+		},
+	}
+
+	router := NewRouter(nil, NewAuthHandler(stub, true, nil))
+
+	// 1. GET /auth/google/login -> 302 + cookie osknow_oauth_state HttpOnly+Secure+SameSite=Lax
+	loginReq := httptest.NewRequest(http.MethodGet, "/auth/google/login?return_to=/docs", nil)
+	loginRec := httptest.NewRecorder()
+	router.ServeHTTP(loginRec, loginReq)
+
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("esperava 302 Found em /auth/google/login, obteve %d", loginRec.Code)
+	}
+	stateCookies := loginRec.Result().Cookies()
+	if len(stateCookies) != 1 || stateCookies[0].Name != oauthStateCookieName || !stateCookies[0].HttpOnly || !stateCookies[0].Secure || stateCookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie de state OAuth inválido: %+v", stateCookies)
+	}
+
+	// 2. GET /auth/google/callback com state inválido -> 400
+	badReq := httptest.NewRequest(http.MethodGet, "/auth/google/callback?state=bad-state&code=ok", nil)
+	badReq.AddCookie(&http.Cookie{Name: oauthStateCookieName, Value: "signed-state-cookie"})
+	badRec := httptest.NewRecorder()
+	router.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("esperava 400 para state inválido, obteve %d", badRec.Code)
+	}
+
+	// 3. GET /auth/google/callback com email não verificado -> 403
+	unvReq := httptest.NewRequest(http.MethodGet, "/auth/google/callback?state=st-1&code=unverified", nil)
+	unvReq.AddCookie(&http.Cookie{Name: oauthStateCookieName, Value: "signed-state-cookie"})
+	unvRec := httptest.NewRecorder()
+	router.ServeHTTP(unvRec, unvReq)
+	if unvRec.Code != http.StatusForbidden {
+		t.Fatalf("esperava 403 para email_verified=false, obteve %d", unvRec.Code)
+	}
+
+	// 4. GET /auth/google/callback válido -> 302 para /docs + osknow_session HttpOnly+Secure+SameSite=Lax
+	cbReq := httptest.NewRequest(http.MethodGet, "/auth/google/callback?state=st-1&code=valid", nil)
+	cbReq.AddCookie(&http.Cookie{Name: oauthStateCookieName, Value: "signed-state-cookie"})
+	cbRec := httptest.NewRecorder()
+	router.ServeHTTP(cbRec, cbReq)
+
+	if cbRec.Code != http.StatusFound || cbRec.Header().Get("Location") != "/docs" {
+		t.Fatalf("esperava redirect 302 para /docs, obteve code=%d loc=%q", cbRec.Code, cbRec.Header().Get("Location"))
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil || sessionCookie.Value != "sso-session-token" || !sessionCookie.HttpOnly || !sessionCookie.Secure || sessionCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie de sessão OAuth inválido: %+v", sessionCookie)
 	}
 }

@@ -2,7 +2,11 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -12,19 +16,21 @@ import (
 )
 
 type memoryAuthRepo struct {
-	usersByID    map[string]*domain.User
-	usersByEmail map[string]*domain.User
-	workspaces   map[string]*domain.Workspace
-	sessions     map[string]*domain.Session
-	seq          int
+	usersByID       map[string]*domain.User
+	usersByEmail    map[string]*domain.User
+	oauthIdentities map[string]string
+	workspaces      map[string]*domain.Workspace
+	sessions        map[string]*domain.Session
+	seq             int
 }
 
 func newMemoryAuthRepo() *memoryAuthRepo {
 	return &memoryAuthRepo{
-		usersByID:    make(map[string]*domain.User),
-		usersByEmail: make(map[string]*domain.User),
-		workspaces:   make(map[string]*domain.Workspace),
-		sessions:     make(map[string]*domain.Session),
+		usersByID:       make(map[string]*domain.User),
+		usersByEmail:    make(map[string]*domain.User),
+		oauthIdentities: make(map[string]string),
+		workspaces:      make(map[string]*domain.Workspace),
+		sessions:        make(map[string]*domain.Session),
 	}
 }
 
@@ -159,6 +165,39 @@ func (m *memoryAuthRepo) RevokeSessionByTokenHash(_ context.Context, tokenHash s
 		sess.RevokedAt = &t
 	}
 	return nil
+}
+
+func (m *memoryAuthRepo) FindOrCreateUserByOAuth(ctx context.Context, params domain.OAuthIdentityParams) (*domain.User, *domain.Workspace, error) {
+	oauthKey := params.Provider + ":" + params.ProviderUserID
+	if userID, ok := m.oauthIdentities[oauthKey]; ok {
+		user := m.usersByID[userID]
+		ws, err := m.EnsurePersonalWorkspace(ctx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+		return user, ws, err
+	}
+
+	emailKey := strings.ToLower(params.Email)
+	if existing, ok := m.usersByEmail[emailKey]; ok {
+		m.oauthIdentities[oauthKey] = existing.ID
+		ws, err := m.EnsurePersonalWorkspace(ctx, existing.ID, params.WorkspaceName, params.WorkspaceSlug)
+		return existing, ws, err
+	}
+
+	now := time.Now().UTC()
+	user := &domain.User{
+		ID:            m.nextID("user"),
+		Email:         emailKey,
+		Name:          params.Name,
+		EmailVerified: params.EmailVerified,
+		IsActive:      true,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	m.usersByID[user.ID] = user
+	m.usersByEmail[emailKey] = user
+	m.oauthIdentities[oauthKey] = user.ID
+
+	ws, err := m.EnsurePersonalWorkspace(ctx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+	return user, ws, err
 }
 
 func newTestAuthService(now time.Time) (*AuthService, *memoryAuthRepo, *time.Time) {
@@ -383,5 +422,159 @@ func TestLogin_UnknownUserExecutesDummyVerify(t *testing.T) {
 	}
 	if spy.lastHash != dummyArgon2idHash {
 		t.Fatalf("esperava Verify com dummyArgon2idHash, obteve %q", spy.lastHash)
+	}
+}
+
+func TestGoogleOAuth_FirstAndSecondLoginWithMockOIDC(t *testing.T) {
+	emailVerified := true
+	oidcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"access_token": "mock-access-token",
+				"token_type":   "Bearer",
+			})
+		case "/userinfo":
+			if r.Header.Get("Authorization") != "Bearer mock-access-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sub":            "google-sub-123",
+				"email":          "sso-user@osknow.dev",
+				"email_verified": emailVerified,
+				"name":           "SSO User",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer oidcServer.Close()
+
+	repo := newMemoryAuthRepo()
+	hasher := infrastructure.NewArgon2idPasswordHasher()
+	tokens := infrastructure.NewSecureTokenGenerator()
+	provider := infrastructure.NewGoogleOAuthProvider(infrastructure.GoogleOAuthConfig{
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+		RedirectURI:  "http://localhost:8080/auth/google/callback",
+		AuthURL:      oidcServer.URL + "/auth",
+		TokenURL:     oidcServer.URL + "/token",
+		UserInfoURL:  oidcServer.URL + "/userinfo",
+		HTTPClient:   oidcServer.Client(),
+	})
+
+	svc := NewAuthService(repo, hasher, tokens).WithOAuth(provider, "super-secret-session-key")
+	ctx := context.Background()
+
+	// 1º acesso via Google SSO -> cria conta + workspace pessoal
+	authURL, stateCookie, _, err := svc.StartGoogleLogin("/workspaces/abc?tab=notes")
+	if err != nil {
+		t.Fatalf("erro ao iniciar OAuth: %v", err)
+	}
+	parsedAuthURL, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("URL OAuth inválida: %v", err)
+	}
+	state := parsedAuthURL.Query().Get("state")
+
+	res1, returnTo, err := svc.CompleteGoogleLogin(ctx, state, stateCookie, "auth-code-1", "", "agent", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("erro no callback OAuth: %v", err)
+	}
+	if returnTo != "/workspaces/abc?tab=notes" {
+		t.Errorf("return_to inesperado: %q", returnTo)
+	}
+	if !res1.Workspace.IsPersonal || res1.Workspace.Role != "Administrador" {
+		t.Errorf("workspace pessoal inválido: %+v", res1.Workspace)
+	}
+	if len(repo.usersByID) != 1 || len(repo.workspaces) != 1 {
+		t.Fatalf("esperava 1 usuário e 1 workspace, obteve users=%d ws=%d", len(repo.usersByID), len(repo.workspaces))
+	}
+
+	// 2º acesso Google SSO -> reutiliza conta e workspace sem duplicar
+	authURL2, stateCookie2, _, err := svc.StartGoogleLogin("")
+	if err != nil {
+		t.Fatalf("erro no segundo StartGoogleLogin: %v", err)
+	}
+	parsed2, _ := url.Parse(authURL2)
+	res2, returnTo2, err := svc.CompleteGoogleLogin(ctx, parsed2.Query().Get("state"), stateCookie2, "auth-code-2", "", "agent", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("erro no segundo callback OAuth: %v", err)
+	}
+	if returnTo2 != "/" {
+		t.Errorf("esperava return_to='/', obteve %q", returnTo2)
+	}
+	if res2.User.ID != res1.User.ID || res2.Workspace.ID != res1.Workspace.ID {
+		t.Fatalf("segundo login deveria reutilizar usuário e workspace existentes")
+	}
+	if len(repo.usersByID) != 1 || len(repo.workspaces) != 1 {
+		t.Fatalf("não deveria duplicar usuário/workspace: users=%d ws=%d", len(repo.usersByID), len(repo.workspaces))
+	}
+}
+
+func TestGoogleOAuth_SecurityValidations(t *testing.T) {
+	oidcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/token" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sub":            "sub-unverified",
+			"email":          "unverified@osknow.dev",
+			"email_verified": false,
+			"name":           "Unverified",
+		})
+	}))
+	defer oidcServer.Close()
+
+	repo := newMemoryAuthRepo()
+	provider := infrastructure.NewGoogleOAuthProvider(infrastructure.GoogleOAuthConfig{
+		ClientID:     "cid",
+		ClientSecret: "csec",
+		RedirectURI:  "http://localhost:8080/auth/google/callback",
+		AuthURL:      oidcServer.URL + "/auth",
+		TokenURL:     oidcServer.URL + "/token",
+		UserInfoURL:  oidcServer.URL + "/userinfo",
+		HTTPClient:   oidcServer.Client(),
+	})
+	svc := NewAuthService(repo, infrastructure.NewArgon2idPasswordHasher(), infrastructure.NewSecureTokenGenerator()).
+		WithOAuth(provider, "secret-key")
+	ctx := context.Background()
+
+	// 1. Open Redirect em return_to deve ser sanitizado para "/"
+	maliciousTargets := []string{"https://evil.com", "//evil.com", "/\\evil.com", "http://evil.com/phish", "/ok\r\nLocation: evil"}
+	for _, target := range maliciousTargets {
+		if got := SanitizeReturnTo(target); got != "/" {
+			t.Errorf("SanitizeReturnTo(%q) = %q; esperava \"/\"", target, got)
+		}
+	}
+
+	// 2. State ausente ou inválido -> ErrOAuthStateInvalid
+	authURL, stateCookie, _, _ := svc.StartGoogleLogin("/home")
+	parsed, _ := url.Parse(authURL)
+	validState := parsed.Query().Get("state")
+
+	if _, _, err := svc.CompleteGoogleLogin(ctx, "wrong-state", stateCookie, "code", "", "", ""); !errors.Is(err, domain.ErrOAuthStateInvalid) {
+		t.Fatalf("state divergente deveria retornar ErrOAuthStateInvalid, obteve %v", err)
+	}
+	if _, _, err := svc.CompleteGoogleLogin(ctx, validState, "tampered.cookie", "code", "", "", ""); !errors.Is(err, domain.ErrOAuthStateInvalid) {
+		t.Fatalf("cookie adulterado deveria retornar ErrOAuthStateInvalid, obteve %v", err)
+	}
+
+	// 3. Consentimento cancelado -> ErrOAuthCancelled
+	if _, _, err := svc.CompleteGoogleLogin(ctx, validState, stateCookie, "", "access_denied", "", ""); !errors.Is(err, domain.ErrOAuthCancelled) {
+		t.Fatalf("cancelamento deveria retornar ErrOAuthCancelled, obteve %v", err)
+	}
+
+	// 4. email_verified = false -> ErrEmailNotVerified e nenhuma conta criada
+	if _, _, err := svc.CompleteGoogleLogin(ctx, validState, stateCookie, "code", "", "", ""); !errors.Is(err, domain.ErrEmailNotVerified) {
+		t.Fatalf("email não verificado deveria retornar ErrEmailNotVerified, obteve %v", err)
+	}
+	if len(repo.usersByID) != 0 {
+		t.Fatalf("não deveria criar usuário quando email_verified=false")
 	}
 }
