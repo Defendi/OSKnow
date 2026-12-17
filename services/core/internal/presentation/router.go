@@ -64,7 +64,8 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions/{versionNumber}", handlers.Document.GetDocumentVersion)
 		}
 
-		rootMux.Handle("/api/", RequireUserContext(logger, apiMux))
+		writeGuard := health.WriteGuard(checks["postgres"])
+		rootMux.Handle("/api/", writeGuard(RequireUserContext(logger, apiMux)))
 	}
 
 	return rootMux

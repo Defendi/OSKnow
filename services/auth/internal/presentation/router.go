@@ -13,9 +13,10 @@ func NewRouter(checks map[string]health.DependencyCheck, authHandler *AuthHandle
 	mux.HandleFunc("/health", health.Handler("auth", checks, 1500*time.Millisecond))
 
 	if authHandler != nil {
-		mux.HandleFunc("/auth/register", authHandler.Register)
-		mux.HandleFunc("/auth/login", authHandler.Login)
-		mux.HandleFunc("/auth/logout", authHandler.Logout)
+		writeGuard := health.WriteGuard(checks["postgres"])
+		mux.Handle("/auth/register", writeGuard(http.HandlerFunc(authHandler.Register)))
+		mux.Handle("/auth/login", writeGuard(http.HandlerFunc(authHandler.Login)))
+		mux.Handle("/auth/logout", writeGuard(http.HandlerFunc(authHandler.Logout)))
 		mux.HandleFunc("/auth/me", authHandler.Me)
 		mux.HandleFunc("/auth/session", authHandler.Me)
 		mux.HandleFunc("/auth/google/login", authHandler.GoogleLogin)

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/osknow/osknow/services/gateway/internal/infrastructure"
 	"github.com/osknow/osknow/services/gateway/internal/presentation"
@@ -28,10 +31,17 @@ func main() {
 
 	logger := httpx.NewLogger(cfg.ServiceName, cfg.LogLevel)
 
-	pgCheck, err := health.TCPCheckFromURL(cfg.Require("DATABASE_URL"), "5432")
+	poolCtx, poolCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	pool, err := pgxpool.New(poolCtx, cfg.Require("DATABASE_URL"))
+	poolCancel()
 	if err != nil {
-		logger.Error("invalid database configuration", "error", err)
+		logger.Error("failed to create postgres pool")
 		os.Exit(1)
+	}
+	defer pool.Close()
+
+	pgCheck := func(checkCtx context.Context) error {
+		return pool.Ping(checkCtx)
 	}
 
 	authClient := infrastructure.NewAuthClient(cfg.Require("AUTH_SERVICE_URL"), 3*time.Second)

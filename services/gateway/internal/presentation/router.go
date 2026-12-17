@@ -65,12 +65,15 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("gateway", cfg.HealthChecks, 1500*time.Millisecond))
 
-	// Rotas públicas de autenticação (/auth/*) preservando Set-Cookie, Location e status HTTP.
-	mux.Handle("/auth/", authProxy)
-	mux.Handle("/auth", authProxy)
+	writeGuard := health.WriteGuard(cfg.HealthChecks["postgres"])
 
-	// Rotas protegidas da API (/api/*) com validação fail-closed de sessão.
-	protectedAPI := requireSession(cfg.SessionValidator, logger, coreProxy)
+	// Rotas públicas de autenticação (/auth/*) preservando Set-Cookie, Location e status HTTP.
+	guardedAuthProxy := writeGuard(authProxy)
+	mux.Handle("/auth/", guardedAuthProxy)
+	mux.Handle("/auth", guardedAuthProxy)
+
+	// Rotas protegidas da API (/api/*) com validação fail-closed de sessão e bloqueio de escritas sem banco.
+	protectedAPI := writeGuard(requireSession(cfg.SessionValidator, logger, coreProxy))
 	mux.Handle("/api/", protectedAPI)
 	mux.Handle("/api", protectedAPI)
 

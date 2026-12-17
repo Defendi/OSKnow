@@ -350,3 +350,85 @@ func TestGateway_AuthServiceFailure_FailClosed(t *testing.T) {
 		t.Fatalf("esperava 503 Service Unavailable em falha do auth, obtido %d", rec.Code)
 	}
 }
+
+func TestGatewayHealth_FailClosed_DoesNotLeakCredentials(t *testing.T) {
+	router, err := NewRouter(RouterConfig{
+		HealthChecks: map[string]health.DependencyCheck{
+			"postgres": func(ctx context.Context) error {
+				return errors.New("failed to connect postgres://osknow_user:super_secret_pw@postgres:5432/osknow")
+			},
+		},
+		AuthServiceURL:   "http://auth:8081",
+		CoreServiceURL:   "http://core:8082",
+		SessionValidator: infrastructure.NewAuthClient("http://auth:8081", time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("esperava 503, obtido %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "super_secret_pw") || strings.Contains(body, "postgres://") {
+		t.Fatalf("resposta /health vazou credenciais ou string de conexão: %s", body)
+	}
+}
+
+func TestGateway_WriteGuard_BlocksWritesOnDBFailure(t *testing.T) {
+	downstreamCalled := false
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downstreamCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downstreamCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks: map[string]health.DependencyCheck{
+			"postgres": func(ctx context.Context) error { return errors.New("db unavailable") },
+		},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/workspaces"},
+		{http.MethodPut, "/api/v1/workspaces/1/documents/1"},
+		{http.MethodPatch, "/api/v1/workspaces/1/notebooks/1"},
+		{http.MethodDelete, "/api/v1/workspaces/1/documents/1"},
+		{http.MethodPost, "/auth/register"},
+		{http.MethodPost, "/auth/login"},
+		{http.MethodPost, "/auth/logout"},
+	}
+
+	for _, tc := range cases {
+		downstreamCalled = false
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if downstreamCalled {
+			t.Fatalf("%s %s: não deveria chamar downstream com banco indisponível", tc.method, tc.path)
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s: esperava 503, obtido %d (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}

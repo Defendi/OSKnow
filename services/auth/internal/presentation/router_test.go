@@ -319,3 +319,59 @@ func TestGoogleOAuthHandlers_LoginAndCallback(t *testing.T) {
 		t.Fatalf("cookie de sessão OAuth inválido: %+v", sessionCookie)
 	}
 }
+
+func TestAuthHealth_FailClosed_DoesNotLeakCredentials(t *testing.T) {
+	router := NewRouter(map[string]health.DependencyCheck{
+		"postgres": func(ctx context.Context) error {
+			return errors.New("dial error postgres://auth_user:top_secret_pw@postgres:5432/osknow")
+		},
+	}, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("esperava 503, obtido %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "top_secret_pw") || strings.Contains(body, "postgres://") {
+		t.Fatalf("resposta /health vazou credenciais ou string de conexão: %s", body)
+	}
+}
+
+func TestAuth_WriteGuard_BlocksWritesOnDBFailure(t *testing.T) {
+	useCaseCalled := false
+	stub := &stubAuthUseCases{
+		registerFn: func(_ context.Context, _ application.RegisterInput) (*domain.AuthResult, error) {
+			useCaseCalled = true
+			return nil, nil
+		},
+		loginFn: func(_ context.Context, _ application.LoginInput) (*domain.AuthResult, error) {
+			useCaseCalled = true
+			return nil, nil
+		},
+		logoutFn: func(_ context.Context, _ string) error {
+			useCaseCalled = true
+			return nil
+		},
+	}
+
+	router := NewRouter(map[string]health.DependencyCheck{
+		"postgres": func(ctx context.Context) error { return errors.New("db down") },
+	}, NewAuthHandler(stub, true, nil))
+
+	for _, path := range []string{"/auth/register", "/auth/login", "/auth/logout"} {
+		useCaseCalled = false
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{}`))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if useCaseCalled {
+			t.Fatalf("POST %s: caso de uso não deveria ser executado com banco indisponível", path)
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("POST %s: esperava 503, obtido %d (%s)", path, rec.Code, rec.Body.String())
+		}
+	}
+}

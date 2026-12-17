@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -209,5 +210,72 @@ func TestCoreAPI_WorkspacesAndLastAdminHTTP(t *testing.T) {
 	router.ServeHTTP(recDel, reqDel)
 	if recDel.Code != http.StatusConflict {
 		t.Fatalf("esperava 409, obtido %d", recDel.Code)
+	}
+}
+
+func TestCoreHealth_FailClosed_DoesNotLeakCredentials(t *testing.T) {
+	router := NewRouter(map[string]health.DependencyCheck{
+		"postgres": func(ctx context.Context) error {
+			return errors.New("connect failed postgres://core_user:secret_pass_99@postgres:5432/osknow")
+		},
+	}, RouterHandlers{}, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("esperava 503, obtido %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "secret_pass_99") || strings.Contains(body, "postgres://") {
+		t.Fatalf("resposta /health vazou credenciais ou string de conexão: %s", body)
+	}
+}
+
+func TestCore_WriteGuard_BlocksWritesOnDBFailure(t *testing.T) {
+	svcCalled := false
+	svc := &stubWorkspaceService{
+		createFn: func(_ context.Context, _, _ string) (*domain.Workspace, error) {
+			svcCalled = true
+			return nil, nil
+		},
+		updateFn: func(_ context.Context, _, _, _, _ string) (*domain.WorkspaceMember, error) {
+			svcCalled = true
+			return nil, nil
+		},
+		removeFn: func(_ context.Context, _, _, _ string) error {
+			svcCalled = true
+			return nil
+		},
+	}
+
+	router := NewRouter(map[string]health.DependencyCheck{
+		"postgres": func(ctx context.Context) error { return errors.New("db down") },
+	}, RouterHandlers{Workspace: NewWorkspaceHandler(svc, nil)}, nil)
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/workspaces"},
+		{http.MethodPut, "/api/v1/workspaces/" + httpTestWorkspaceID + "/collections/col-1/permissions"},
+		{http.MethodPatch, "/api/v1/workspaces/" + httpTestWorkspaceID + "/members/" + httpTestOtherID},
+		{http.MethodDelete, "/api/v1/workspaces/" + httpTestWorkspaceID + "/members/" + httpTestOtherID},
+	}
+
+	for _, tc := range cases {
+		svcCalled = false
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(`{}`))
+		req.Header.Set(HeaderUserID, httpTestUserID)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if svcCalled {
+			t.Fatalf("%s %s: serviço não deveria ser chamado com banco indisponível", tc.method, tc.path)
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s: esperava 503, obtido %d (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }

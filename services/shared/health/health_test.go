@@ -73,3 +73,69 @@ func TestTCPCheckFromURL_InvalidURL(t *testing.T) {
 		t.Fatal("esperava erro para host ausente")
 	}
 }
+
+func TestWriteGuard_AllowsWritesWhenHealthy(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusCreated)
+	})
+
+	guard := WriteGuard(func(ctx context.Context) error { return nil })(next)
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		called = false
+		req := httptest.NewRequest(method, "/api/v1/items", nil)
+		rec := httptest.NewRecorder()
+		guard.ServeHTTP(rec, req)
+
+		if !called {
+			t.Fatalf("%s: esperava chamada ao handler quando saudável", method)
+		}
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("%s: esperava HTTP 201, obtido %d", method, rec.Code)
+		}
+	}
+}
+
+func TestWriteGuard_BlocksWritesOnFailureAndAllowsReads(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+
+	guard := WriteGuard(func(ctx context.Context) error {
+		return errors.New("postgres://secret:pass@db:5432/osknow connection refused")
+	})(next)
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		called = false
+		req := httptest.NewRequest(method, "/api/v1/items", nil)
+		rec := httptest.NewRecorder()
+		guard.ServeHTTP(rec, req)
+
+		if called {
+			t.Fatalf("%s: handler não deveria ser chamado com banco indisponível", method)
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s: esperava HTTP 503, obtido %d", method, rec.Code)
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: JSON inválido: %v", method, err)
+		}
+		if body["error"] != "serviço temporariamente indisponível" {
+			t.Fatalf("%s: mensagem inesperada: %q", method, body["error"])
+		}
+	}
+
+	// Leitura GET deve passar sem ser bloqueada pelo WriteGuard.
+	called = false
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/items", nil)
+	getRec := httptest.NewRecorder()
+	guard.ServeHTTP(getRec, getReq)
+	if !called || getRec.Code != http.StatusOK {
+		t.Fatalf("GET: esperava passagem pelo WriteGuard com 200 OK, called=%v code=%d", called, getRec.Code)
+	}
+}

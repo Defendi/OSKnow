@@ -14,6 +14,8 @@ const (
 	StatusHealthy     = "saudável"
 	StatusDegraded    = "degradado"
 	StatusUnavailable = "indisponível"
+
+	defaultCheckTimeout = 1500 * time.Millisecond
 )
 
 // DependencyCheck representa a verificação de uma dependência crítica com contexto.
@@ -110,4 +112,53 @@ func TCPCheckFromURL(rawURL string, defaultPort string) (DependencyCheck, error)
 		_ = conn.Close()
 		return nil
 	}, nil
+}
+
+// WriteGuard bloqueia requisições de escrita (POST, PUT, PATCH, DELETE) em modo fail-closed
+// com HTTP 503 quando a verificação da dependência crítica falhar.
+func WriteGuard(check DependencyCheck) func(http.Handler) http.Handler {
+	return WriteGuardWithTimeout(check, defaultCheckTimeout)
+}
+
+// WriteGuardWithTimeout é a variante configurável de WriteGuard com timeout explícito.
+func WriteGuardWithTimeout(check DependencyCheck, timeout time.Duration) func(http.Handler) http.Handler {
+	if timeout <= 0 {
+		timeout = defaultCheckTimeout
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if next == nil {
+				http.NotFound(w, r)
+				return
+			}
+			if check == nil || !isWriteMethod(r.Method) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			ctx, cancel := context.WithTimeout(r.Context(), timeout)
+			defer cancel()
+
+			if err := check(ctx); err != nil {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error": "serviço temporariamente indisponível",
+				})
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func isWriteMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
