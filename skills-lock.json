@@ -1,0 +1,13 @@
+{
+  "skills": {
+    "openspec-propose": {
+      "commit": "3a369962f6b0345c59a553a38c7d1fe4ffe85aa0",
+      "computedHash": "143254a3150d35ae6f0fc4142e79b61d708a28ed863bf8bb2df003c8ca7c11b9",
+      "installMode": "copy",
+      "skillPath": "skills/openspec-propose/SKILL.md",
+      "source": "Fission-AI/OpenSpec",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
