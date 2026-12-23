@@ -13,4 +13,4 @@
 ## 3. Evolução do Backoffice HTML5 (`web-backoffice`) e Validação Ponta a Ponta
 
 - [x] 3.1 Evoluir `web-backoffice` (HTML5 + TypeScript) com leitor responsivo de conteúdo processado, painel de metadados/anexos/download do original, lista de relacionados, comparador visual de versões com botão restaurar, ações em lote e barra de busca global/contextual com filtros, verificando com `pnpm tsc --noEmit`, `pnpm biome check` e `pnpm test`.
-- [ ] 3.2 Executar validação ponta a ponta em runtime Docker verificando separação original/processado, diff e restauração `v1 -> v3 -> v4`, busca híbrida `< 1,5s` e `0` vazamentos em Caderno privado.
+- [x] 3.2 Executar validação ponta a ponta em runtime Docker verificando separação original/processado, diff e restauração `v1 -> v3 -> v4`, busca híbrida `< 1,5s` e `0` vazamentos em Caderno privado.
