@@ -57,6 +57,7 @@ type CaptureService struct {
 	captureRepo    domain.CaptureRepository
 	storage        storage.StorageAdapter
 	publisher      domain.JobPublisher
+	indexer        domain.IndexingPublisher
 	maxImportBytes int64
 }
 
@@ -78,6 +79,12 @@ func NewCaptureService(
 		publisher:      publisher,
 		maxImportBytes: maxImportBytes,
 	}
+}
+
+// WithIndexer configura o publicador de eventos de indexação assíncrona.
+func (s *CaptureService) WithIndexer(indexer domain.IndexingPublisher) *CaptureService {
+	s.indexer = indexer
+	return s
 }
 
 // MaxImportBytes retorna o limite máximo configurado por arquivo.
@@ -166,6 +173,16 @@ func (s *CaptureService) SubmitClipperCapture(ctx context.Context, input Clipper
 	}
 	res.Document.EffectiveAccess = effectiveAccess
 	res.StorageKey = stored.StorageKey
+	if s.indexer != nil {
+		_ = s.indexer.PublishIndexingJob(ctx, domain.IndexingJobMessage{
+			DocumentID:    res.Document.ID,
+			WorkspaceID:   res.Document.WorkspaceID,
+			NotebookID:    res.Document.NotebookID,
+			VersionNumber: res.Document.CurrentVersion,
+			Title:         res.Document.Title,
+			Content:       res.Document.Content,
+		})
+	}
 	return res, nil
 }
 

@@ -3,7 +3,7 @@
 ## 1. Banco de Dados (`pgvector`), Relacionamentos e Restauração no `core` (Go)
 
 - [x] 1.1 Criar migração SQL habilitando extensão `pgvector`, coluna/tabela `tsvector` com índice `GIN`, tabela de chunks/embeddings (`model_id`, `dimensions`, índice HNSW) e tabela `document_relations`, verificando aplicação limpa no PostgreSQL.
-- [ ] 1.2 Implementar no `core` (Go) movimentação de documentos entre Cadernos preservando histórico, CRUD de relacionamentos cruzados (bloqueando cross-tenant e filtrando por permissão de leitura), diff textual e restauração não destrutiva (`vN+1`), verificando com testes unitários e de integração.
+- [x] 1.2 Implementar no `core` (Go) movimentação de documentos entre Cadernos preservando histórico, CRUD de relacionamentos cruzados (bloqueando cross-tenant e filtrando por permissão de leitura), diff textual e restauração não destrutiva (`vN+1`), verificando com testes unitários e de integração.
 
 ## 2. Workers de Indexação e `search-service` (`Python / FastAPI`)
 

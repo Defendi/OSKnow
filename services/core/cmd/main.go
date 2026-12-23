@@ -96,17 +96,20 @@ func main() {
 	kRepo := infrastructure.NewPostgresKnowledgeRepository(pool)
 	docRepo := infrastructure.NewPostgresDocumentRepository(pool)
 	capRepo := infrastructure.NewPostgresCaptureRepository(pool)
+	libRepo := infrastructure.NewPostgresLibraryRepository(pool, docRepo)
 	tokens := infrastructure.NewSecureTokenGenerator()
 
 	wsSvc := application.NewWorkspaceService(wsRepo, tokens)
 	kSvc := application.NewKnowledgeService(wsRepo, kRepo)
-	docSvc := application.NewDocumentService(kSvc, docRepo)
-	capSvc := application.NewCaptureService(kSvc, capRepo, storageAdapter, rabbitPub, maxImportBytes)
+	docSvc := application.NewDocumentService(kSvc, docRepo).WithIndexer(rabbitPub)
+	capSvc := application.NewCaptureService(kSvc, capRepo, storageAdapter, rabbitPub, maxImportBytes).WithIndexer(rabbitPub)
+	libSvc := application.NewLibraryService(kSvc, docRepo, libRepo, storageAdapter, rabbitPub)
 
 	wsHandler := presentation.NewWorkspaceHandler(wsSvc, logger)
 	kHandler := presentation.NewKnowledgeHandler(kSvc, logger)
 	docHandler := presentation.NewDocumentHandler(docSvc, logger)
 	capHandler := presentation.NewCaptureHandler(capSvc, logger)
+	libHandler := presentation.NewLibraryHandler(libSvc, logger)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
@@ -122,6 +125,7 @@ func main() {
 		Knowledge: kHandler,
 		Document:  docHandler,
 		Capture:   capHandler,
+		Library:   libHandler,
 	}, logger)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {

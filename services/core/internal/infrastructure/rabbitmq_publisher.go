@@ -15,23 +15,26 @@ import (
 )
 
 const (
-	defaultDLXName = "osknow.ingestion.dlx"
-	defaultDLQName = "osknow.ingestion.dlq"
+	defaultDLXName         = "osknow.ingestion.dlx"
+	defaultDLQName         = "osknow.ingestion.dlq"
+	defaultIndexingQueue   = "osknow.indexing.jobs"
+	defaultIndexingDLQName = "osknow.indexing.dlq"
 )
 
-// RabbitMQPublisher publica jobs de ingestão com durabilidade e DLQ configurada.
+// RabbitMQPublisher publica jobs de ingestão e indexação com durabilidade e DLQ configurada.
 type RabbitMQPublisher struct {
-	url       string
-	queueName string
-	dlxName   string
-	dlqName   string
+	url               string
+	queueName         string
+	indexingQueueName string
+	dlxName           string
+	dlqName           string
 
 	mu   sync.Mutex
 	conn *amqp.Connection
 	ch   *amqp.Channel
 }
 
-// NewRabbitMQPublisher conecta ao RabbitMQ, declara fila durável + DLX/DLQ e retorna o publicador.
+// NewRabbitMQPublisher conecta ao RabbitMQ, declara filas duráveis + DLX/DLQ e retorna o publicador.
 func NewRabbitMQPublisher(amqpURL, queueName string) (*RabbitMQPublisher, error) {
 	trimmedURL := strings.TrimSpace(amqpURL)
 	if trimmedURL == "" {
@@ -43,10 +46,11 @@ func NewRabbitMQPublisher(amqpURL, queueName string) (*RabbitMQPublisher, error)
 	}
 
 	p := &RabbitMQPublisher{
-		url:       trimmedURL,
-		queueName: qName,
-		dlxName:   defaultDLXName,
-		dlqName:   defaultDLQName,
+		url:               trimmedURL,
+		queueName:         qName,
+		indexingQueueName: defaultIndexingQueue,
+		dlxName:           defaultDLXName,
+		dlqName:           defaultDLQName,
 	}
 	if err := p.ensureConnected(); err != nil {
 		return nil, err
@@ -109,6 +113,26 @@ func (p *RabbitMQPublisher) ensureConnected() error {
 		return fmt.Errorf("falha ao declarar fila de ingestão: %w", err)
 	}
 
+	if _, err := ch.QueueDeclare(defaultIndexingDLQName, true, false, false, false, nil); err != nil {
+		_ = ch.Close()
+		_ = conn.Close()
+		return fmt.Errorf("falha ao declarar DLQ de indexação: %w", err)
+	}
+	if err := ch.QueueBind(defaultIndexingDLQName, p.indexingQueueName, p.dlxName, false, nil); err != nil {
+		_ = ch.Close()
+		_ = conn.Close()
+		return fmt.Errorf("falha ao vincular DLQ de indexação: %w", err)
+	}
+	idxArgs := amqp.Table{
+		"x-dead-letter-exchange":    p.dlxName,
+		"x-dead-letter-routing-key": p.indexingQueueName,
+	}
+	if _, err := ch.QueueDeclare(p.indexingQueueName, true, false, false, false, idxArgs); err != nil {
+		_ = ch.Close()
+		_ = conn.Close()
+		return fmt.Errorf("falha ao declarar fila de indexação: %w", err)
+	}
+
 	p.conn = conn
 	p.ch = ch
 	return nil
@@ -155,6 +179,30 @@ func (p *RabbitMQPublisher) PublishIngestionJob(ctx context.Context, msg domain.
 		}
 	}
 	return nil
+}
+
+// PublishIndexingJob publica um evento JSON persistente na fila de indexação FTS/pgvector.
+func (p *RabbitMQPublisher) PublishIndexingJob(ctx context.Context, msg domain.IndexingJobMessage) error {
+	body, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("falha ao serializar evento de indexação: %w", err)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnected(); err != nil {
+		return err
+	}
+
+	return p.ch.PublishWithContext(ctx, "", p.indexingQueueName, false, false, amqp.Publishing{
+		DeliveryMode:  amqp.Persistent,
+		ContentType:   "application/json",
+		MessageId:     fmt.Sprintf("%s-v%d", msg.DocumentID, msg.VersionNumber),
+		CorrelationId: msg.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+		Body:          body,
+	})
 }
 
 // Ping verifica a conectividade ativa com o broker RabbitMQ.

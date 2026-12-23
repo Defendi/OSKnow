@@ -14,6 +14,7 @@ type RouterHandlers struct {
 	Knowledge *KnowledgeHandler
 	Document  *DocumentHandler
 	Capture   *CaptureHandler
+	Library   *LibraryHandler
 }
 
 // NewRouter configura as rotas HTTP do serviço core.
@@ -21,7 +22,7 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
 
-	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil {
+	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil || handlers.Library != nil {
 		apiMux := http.NewServeMux()
 		if handlers.Workspace != nil {
 			apiMux.HandleFunc("GET /api/v1/workspaces", handlers.Workspace.ListWorkspaces)
@@ -70,6 +71,16 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/imports", handlers.Capture.ListImportBatches)
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/imports/{batchID}", handlers.Capture.GetImportBatch)
 			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/imports/{batchID}/jobs/{jobID}/retry", handlers.Capture.RetryImportJob)
+		}
+		if handlers.Library != nil {
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/move", handlers.Library.MoveDocumentsBatch)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/move", handlers.Library.MoveDocument)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions/diff", handlers.Library.DiffDocumentVersions)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/versions/{versionNumber}/restore", handlers.Library.RestoreDocumentVersion)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/relations", handlers.Library.ListRelations)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/relations", handlers.Library.CreateRelation)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/relations/{relationID}", handlers.Library.DeleteRelation)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/original", handlers.Library.DownloadOriginal)
 		}
 
 		writeGuard := health.WriteGuard(checks["postgres"])

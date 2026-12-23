@@ -1,0 +1,436 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/osknow/osknow/services/core/internal/domain"
+	"github.com/osknow/osknow/services/shared/storage"
+)
+
+// LibraryService implementa movimentação, relacionamentos cruzados, diff, restauração e download de originais.
+type LibraryService struct {
+	access  NotebookAccessResolver
+	docRepo domain.DocumentRepository
+	libRepo domain.LibraryRepository
+	storage storage.StorageAdapter
+	indexer domain.IndexingPublisher
+}
+
+// NewLibraryService instancia o serviço avançado da OSKnow Library.
+func NewLibraryService(
+	access NotebookAccessResolver,
+	docRepo domain.DocumentRepository,
+	libRepo domain.LibraryRepository,
+	storageAdapter storage.StorageAdapter,
+	indexer domain.IndexingPublisher,
+) *LibraryService {
+	return &LibraryService{
+		access:  access,
+		docRepo: docRepo,
+		libRepo: libRepo,
+		storage: storageAdapter,
+		indexer: indexer,
+	}
+}
+
+// MoveDocuments move um ou mais documentos para outro caderno do mesmo workspace preservando histórico.
+func (s *LibraryService) MoveDocuments(
+	ctx context.Context,
+	userID, workspaceID string,
+	documentIDs []string,
+	targetNotebookID string,
+	correlationID string,
+) (*domain.MoveDocumentsResult, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(targetNotebookID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	uniqueIDs := normalizeStringSlice(documentIDs)
+	if len(uniqueIDs) == 0 {
+		return nil, fmt.Errorf("%w: informe ao menos um document_id", domain.ErrValidation)
+	}
+	for _, id := range uniqueIDs {
+		if !IsValidUUID(id) {
+			return nil, fmt.Errorf("%w: document_id inválido (%s)", domain.ErrValidation, id)
+		}
+	}
+
+	// Exige Leitura e Edição no caderno de destino (também bloqueia cross-tenant).
+	targetAccess, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, targetNotebookID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, fmt.Errorf("%w: caderno de destino não pertence ao workspace", domain.ErrForbidden)
+		}
+		return nil, err
+	}
+	if !domain.HasWriteAccess(targetAccess) {
+		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária no caderno de destino", domain.ErrForbidden)
+	}
+
+	// Exige Leitura e Edição no caderno de origem de cada documento.
+	checkedSourceNotebooks := make(map[string]bool)
+	for _, docID := range uniqueIDs {
+		doc, err := s.docRepo.GetDocument(ctx, workspaceID, docID)
+		if err != nil {
+			return nil, err
+		}
+		if !checkedSourceNotebooks[doc.NotebookID] {
+			srcAccess, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID)
+			if err != nil {
+				return nil, err
+			}
+			if !domain.HasWriteAccess(srcAccess) {
+				return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária no caderno de origem", domain.ErrForbidden)
+			}
+			checkedSourceNotebooks[doc.NotebookID] = true
+		}
+	}
+
+	moved, err := s.libRepo.MoveDocuments(ctx, workspaceID, uniqueIDs, targetNotebookID)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range moved {
+		moved[i].EffectiveAccess = targetAccess
+		s.publishIndexingBestEffort(ctx, moved[i], correlationID)
+	}
+
+	return &domain.MoveDocumentsResult{
+		TargetNotebookID: targetNotebookID,
+		MovedCount:       len(moved),
+		Documents:        moved,
+	}, nil
+}
+
+// DiffDocumentVersions calcula a comparação textual linha a linha entre duas versões do documento.
+func (s *LibraryService) DiffDocumentVersions(
+	ctx context.Context,
+	userID, workspaceID, documentID string,
+	fromVersion, toVersion int,
+) (*domain.DocumentDiffResult, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+	if fromVersion < 1 || toVersion < 1 {
+		return nil, fmt.Errorf("%w: versões from e to devem ser >= 1", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID); err != nil {
+		return nil, err
+	}
+
+	vFrom, err := s.docRepo.GetDocumentVersion(ctx, workspaceID, documentID, fromVersion)
+	if err != nil {
+		return nil, err
+	}
+	vTo, err := s.docRepo.GetDocumentVersion(ctx, workspaceID, documentID, toVersion)
+	if err != nil {
+		return nil, err
+	}
+
+	lines, summary := computeLineDiff(vFrom.Content, vTo.Content)
+	return &domain.DocumentDiffResult{
+		DocumentID:   documentID,
+		FromVersion:  fromVersion,
+		ToVersion:    toVersion,
+		FromTitle:    vFrom.Title,
+		ToTitle:      vTo.Title,
+		TitleChanged: vFrom.Title != vTo.Title,
+		Summary:      summary,
+		Lines:        lines,
+	}, nil
+}
+
+// RestoreDocumentVersion restaura uma versão anterior criando uma nova versão sequencial vN+1.
+func (s *LibraryService) RestoreDocumentVersion(
+	ctx context.Context,
+	userID, workspaceID, documentID string,
+	targetVersion int,
+	correlationID string,
+) (*domain.RestoreDocumentResult, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+	if targetVersion < 1 {
+		return nil, fmt.Errorf("%w: número de versão alvo inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, err
+	}
+	access, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID)
+	if err != nil {
+		return nil, err
+	}
+	if !domain.HasWriteAccess(access) {
+		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária para restaurar versão", domain.ErrForbidden)
+	}
+
+	restored, err := s.libRepo.RestoreDocumentVersion(ctx, workspaceID, documentID, targetVersion, userID)
+	if err != nil {
+		return nil, err
+	}
+	restored.EffectiveAccess = access
+	s.publishIndexingBestEffort(ctx, *restored, correlationID)
+
+	return &domain.RestoreDocumentResult{
+		Document:            *restored,
+		RestoredFromVersion: targetVersion,
+	}, nil
+}
+
+// CreateRelation cria um relacionamento cruzado entre dois documentos do mesmo workspace.
+func (s *LibraryService) CreateRelation(
+	ctx context.Context,
+	userID, workspaceID, sourceDocID, targetDocID, relationType string,
+) (*domain.DocumentRelation, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(sourceDocID) || !IsValidUUID(targetDocID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+	if sourceDocID == targetDocID {
+		return nil, fmt.Errorf("%w: não é permitido criar auto-relacionamento", domain.ErrValidation)
+	}
+	relType := strings.TrimSpace(relationType)
+	if relType == "" {
+		relType = "related"
+	}
+	if !domain.IsValidRelationType(relType) {
+		return nil, fmt.Errorf("%w: relation_type inválido", domain.ErrValidation)
+	}
+
+	srcDoc, err := s.docRepo.GetDocument(ctx, workspaceID, sourceDocID)
+	if err != nil {
+		return nil, err
+	}
+	srcAccess, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, srcDoc.NotebookID)
+	if err != nil {
+		return nil, err
+	}
+	if !domain.HasWriteAccess(srcAccess) {
+		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária no documento de origem", domain.ErrForbidden)
+	}
+
+	// Garante que targetDoc pertence ao mesmo workspace e é legível pelo solicitante.
+	targetDoc, err := s.docRepo.GetDocument(ctx, workspaceID, targetDocID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, fmt.Errorf("%w: documento destino não pertence ao workspace", domain.ErrForbidden)
+		}
+		return nil, err
+	}
+	if _, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, targetDoc.NotebookID); err != nil {
+		return nil, err
+	}
+
+	return s.libRepo.CreateRelation(ctx, domain.CreateRelationParams{
+		WorkspaceID:      workspaceID,
+		SourceDocumentID: sourceDocID,
+		TargetDocumentID: targetDocID,
+		RelationType:     relType,
+		CreatedByUserID:  userID,
+	})
+}
+
+// ListRelations lista relacionamentos de um documento filtrando estritamente pela permissão de leitura (Zero Leakage).
+func (s *LibraryService) ListRelations(ctx context.Context, userID, workspaceID, documentID string) ([]domain.DocumentRelation, error) {
+	if !IsValidUUID(userID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID); err != nil {
+		return nil, err
+	}
+
+	relations, err := s.libRepo.ListRelations(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, err
+	}
+
+	filtered := make([]domain.DocumentRelation, 0, len(relations))
+	checkedNotebooks := make(map[string]bool)
+	for _, rel := range relations {
+		allowed, seen := checkedNotebooks[rel.RelatedNotebookID]
+		if !seen {
+			_, accessErr := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, rel.RelatedNotebookID)
+			allowed = accessErr == nil
+			checkedNotebooks[rel.RelatedNotebookID] = allowed
+		}
+		if allowed {
+			filtered = append(filtered, rel)
+		}
+	}
+	return filtered, nil
+}
+
+// DeleteRelation remove um relacionamento entre documentos do workspace.
+func (s *LibraryService) DeleteRelation(ctx context.Context, userID, workspaceID, documentID, relationID string) error {
+	if !IsValidUUID(userID) {
+		return fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) || !IsValidUUID(relationID) {
+		return fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return err
+	}
+	access, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID)
+	if err != nil {
+		return err
+	}
+	if !domain.HasWriteAccess(access) {
+		return fmt.Errorf("%w: permissão Leitura e Edição necessária para remover relacionamento", domain.ErrForbidden)
+	}
+
+	return s.libRepo.DeleteRelation(ctx, workspaceID, documentID, relationID)
+}
+
+// DownloadOriginal abre o stream do arquivo original associado ao documento no StorageAdapter.
+func (s *LibraryService) DownloadOriginal(ctx context.Context, userID, workspaceID, documentID string) (io.ReadCloser, *domain.DocumentOriginalInfo, error) {
+	if !IsValidUUID(userID) {
+		return nil, nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) || !IsValidUUID(documentID) {
+		return nil, nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
+	}
+
+	doc, err := s.docRepo.GetDocument(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := s.access.ResolveNotebookAccess(ctx, workspaceID, userID, doc.NotebookID); err != nil {
+		return nil, nil, err
+	}
+
+	info, err := s.libRepo.GetDocumentOriginalInfo(ctx, workspaceID, documentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.storage == nil {
+		return nil, nil, domain.ErrNotFound
+	}
+
+	rc, _, err := s.storage.Get(ctx, info.StorageKey)
+	if err != nil {
+		if errors.Is(err, storage.ErrObjectNotFound) {
+			return nil, nil, domain.ErrNotFound
+		}
+		return nil, nil, err
+	}
+	return rc, info, nil
+}
+
+func (s *LibraryService) publishIndexingBestEffort(ctx context.Context, doc domain.Document, correlationID string) {
+	if s.indexer == nil {
+		return
+	}
+	_ = s.indexer.PublishIndexingJob(ctx, domain.IndexingJobMessage{
+		DocumentID:    doc.ID,
+		WorkspaceID:   doc.WorkspaceID,
+		NotebookID:    doc.NotebookID,
+		VersionNumber: doc.CurrentVersion,
+		Title:         doc.Title,
+		Content:       doc.Content,
+		CorrelationID: correlationID,
+	})
+}
+
+func computeLineDiff(fromText, toText string) ([]domain.DiffLine, domain.DiffSummary) {
+	fromLines := splitNormalizedLines(fromText)
+	toLines := splitNormalizedLines(toText)
+
+	n, m := len(fromLines), len(toLines)
+	dp := make([][]int, n+1)
+	for i := range dp {
+		dp[i] = make([]int, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if fromLines[i] == toLines[j] {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+
+	var result []domain.DiffLine
+	var summary domain.DiffSummary
+	i, j := 0, 0
+	for i < n || j < m {
+		if i < n && j < m && fromLines[i] == toLines[j] {
+			lf, lt := i+1, j+1
+			result = append(result, domain.DiffLine{
+				Type:           "context",
+				LineNumberFrom: &lf,
+				LineNumberTo:   &lt,
+				Content:        fromLines[i],
+			})
+			summary.Unchanged++
+			i++
+			j++
+		} else if j < m && (i == n || dp[i][j+1] >= dp[i+1][j]) {
+			lt := j + 1
+			result = append(result, domain.DiffLine{
+				Type:         "added",
+				LineNumberTo: &lt,
+				Content:      toLines[j],
+			})
+			summary.Added++
+			j++
+		} else {
+			lf := i + 1
+			result = append(result, domain.DiffLine{
+				Type:           "removed",
+				LineNumberFrom: &lf,
+				Content:        fromLines[i],
+			})
+			summary.Removed++
+			i++
+		}
+	}
+	if result == nil {
+		result = []domain.DiffLine{}
+	}
+	return result, summary
+}
+
+func splitNormalizedLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Split(normalized, "\n")
+}

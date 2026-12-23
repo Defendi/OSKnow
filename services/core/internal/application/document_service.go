@@ -46,6 +46,7 @@ type UpdateDocumentInput struct {
 type DocumentService struct {
 	access  NotebookAccessResolver
 	docRepo domain.DocumentRepository
+	indexer domain.IndexingPublisher
 }
 
 // NewDocumentService instancia o serviço de documentos.
@@ -54,6 +55,12 @@ func NewDocumentService(access NotebookAccessResolver, docRepo domain.DocumentRe
 		access:  access,
 		docRepo: docRepo,
 	}
+}
+
+// WithIndexer configura o publicador de eventos de indexação assíncrona.
+func (s *DocumentService) WithIndexer(indexer domain.IndexingPublisher) *DocumentService {
+	s.indexer = indexer
+	return s
 }
 
 // ListDocuments lista documentos ativos de um caderno respeitando a permissão de leitura.
@@ -148,6 +155,7 @@ func (s *DocumentService) CreateDocument(ctx context.Context, input CreateDocume
 		return nil, err
 	}
 	doc.EffectiveAccess = effectiveAccess
+	s.publishIndexingBestEffort(ctx, *doc)
 	return doc, nil
 }
 
@@ -217,6 +225,7 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, input UpdateDocume
 		return nil, err
 	}
 	doc.EffectiveAccess = effectiveAccess
+	s.publishIndexingBestEffort(ctx, *doc)
 	return doc, nil
 }
 
@@ -306,4 +315,18 @@ func normalizeStringSlice(items []string) []string {
 		out = append(out, trimmed)
 	}
 	return out
+}
+
+func (s *DocumentService) publishIndexingBestEffort(ctx context.Context, doc domain.Document) {
+	if s.indexer == nil {
+		return
+	}
+	_ = s.indexer.PublishIndexingJob(ctx, domain.IndexingJobMessage{
+		DocumentID:    doc.ID,
+		WorkspaceID:   doc.WorkspaceID,
+		NotebookID:    doc.NotebookID,
+		VersionNumber: doc.CurrentVersion,
+		Title:         doc.Title,
+		Content:       doc.Content,
+	})
 }
