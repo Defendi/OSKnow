@@ -39,6 +39,7 @@ type RouterConfig struct {
 	CoreServiceURL   string
 	SearchServiceURL string
 	AuditServiceURL  string
+	ManagementAPIURL string
 	WebBackofficeURL string
 	SessionValidator domain.SessionValidator
 	APIKeyValidator  domain.APIKeyValidator
@@ -97,6 +98,14 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		}
 		auditProxy = newReverseProxy(auditTarget, true, logger)
 	}
+	var managementProxy http.Handler
+	if strings.TrimSpace(cfg.ManagementAPIURL) != "" {
+		managementTarget, err := parseServiceURL("MANAGEMENT_API_URL", cfg.ManagementAPIURL)
+		if err != nil {
+			return nil, err
+		}
+		managementProxy = newReverseProxy(managementTarget, true, logger)
+	}
 
 	auditPub := cfg.AuditPublisher
 	if auditPub == nil {
@@ -137,6 +146,10 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 			auditProxy.ServeHTTP(w, r)
 			return
 		}
+		if managementProxy != nil && isOpsPath(r.URL.Path) {
+			managementProxy.ServeHTTP(w, r)
+			return
+		}
 		if searchProxy != nil && isWorkspaceSearchPath(r.URL.Path) {
 			searchProxy.ServeHTTP(w, r)
 			return
@@ -173,6 +186,11 @@ func backofficeOrFallbackHandler(validator domain.SessionValidator, logger *slog
 		}
 		protectedHandler.ServeHTTP(w, r)
 	})
+}
+
+func isOpsPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	return trimmed == "/api/v1/ops" || strings.HasPrefix(trimmed, "/api/v1/ops/")
 }
 
 func isWorkspaceSearchPath(path string) bool {
@@ -261,8 +279,8 @@ func requireSession(validator domain.SessionValidator, logger *slog.Logger, next
 func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator domain.APIKeyValidator, auditPub audit.Publisher, logger *slog.Logger, next http.Handler) http.Handler {
 	sessionHandler := requireSession(sessionValidator, logger, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Gestão de api-keys, mcp-tokens e consulta de audit-events exigem estritamente sessão humana.
-		if isWorkspaceCredentialPath(r.URL.Path) || isWorkspaceAuditPath(r.URL.Path) {
+		// Gestão de api-keys, mcp-tokens, consulta de audit-events e rotas /api/v1/ops/* exigem estritamente sessão humana.
+		if isWorkspaceCredentialPath(r.URL.Path) || isWorkspaceAuditPath(r.URL.Path) || isOpsPath(r.URL.Path) {
 			sessionHandler.ServeHTTP(w, r)
 			return
 		}

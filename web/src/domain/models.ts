@@ -312,3 +312,57 @@ export const WorkspaceQuotaSchema = z.object({
   blocked_100: z.boolean(),
 });
 export type WorkspaceQuota = z.infer<typeof WorkspaceQuotaSchema>;
+
+export const OpsServiceStatusSchema = z.object({
+  name: z.string(),
+  status: z.string(),
+  latency_ms: z.number().optional().default(0),
+  requests_total: z.number().int().optional().default(0),
+  errors_total: z.number().int().optional().default(0),
+});
+export type OpsServiceStatus = z.infer<typeof OpsServiceStatusSchema>;
+
+export const OpsQueueStatusSchema = z.object({
+  name: z.string(),
+  messages: z.number().int().optional().default(0),
+  consumers: z.number().int().optional().default(0),
+  dlq: z.boolean().optional().default(false),
+});
+export type OpsQueueStatus = z.infer<typeof OpsQueueStatusSchema>;
+
+export const OpsOverviewSchema = z.object({
+  services: z
+    .array(OpsServiceStatusSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  queues: z
+    .array(OpsQueueStatusSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  generated_at: z.string(),
+});
+export type OpsOverview = z.infer<typeof OpsOverviewSchema>;
+
+export const DLQMessageSchema = z.object({
+  message_id: z.string().optional().default(''),
+  routing_key: z.string().optional().default(''),
+  payload_preview: z.string().optional().default(''),
+  error_reason: z.string().optional().default(''),
+  redelivered: z.boolean().optional().default(false),
+});
+export type DLQMessage = z.infer<typeof DLQMessageSchema>;
+
+export const DLQInspectResponseSchema = z.object({
+  queue: z.string(),
+  messages: z
+    .array(DLQMessageSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+});
+export type DLQInspectResponse = z.infer<typeof DLQInspectResponseSchema>;
+
+export const DLQReprocessResultSchema = z.object({
+  queue: z.string(),
+  reprocessed_count: z.number().int(),
+});
+export type DLQReprocessResult = z.infer<typeof DLQReprocessResultSchema>;

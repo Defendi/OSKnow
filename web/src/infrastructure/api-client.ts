@@ -5,6 +5,10 @@ import {
   APIKeySchema,
   type Collection,
   CollectionSchema,
+  type DLQInspectResponse,
+  DLQInspectResponseSchema,
+  type DLQReprocessResult,
+  DLQReprocessResultSchema,
   type DocumentDiff,
   DocumentDiffSchema,
   type DocumentItem,
@@ -28,6 +32,8 @@ import {
   MoveDocumentsResultSchema,
   type Notebook,
   NotebookSchema,
+  type OpsOverview,
+  OpsOverviewSchema,
   type RestoreDocumentResult,
   RestoreDocumentResultSchema,
   type SearchMode,
@@ -739,6 +745,22 @@ export class ApiClient {
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/quota`,
       WorkspaceQuotaSchema,
     );
+  }
+
+  public async getOpsOverview(): Promise<OpsOverview> {
+    return this.request('/api/v1/ops/overview', OpsOverviewSchema);
+  }
+
+  public async inspectDLQ(queue: string, limit = 10): Promise<DLQInspectResponse> {
+    const qs = new URLSearchParams({ queue, limit: String(limit) });
+    return this.request(`/api/v1/ops/dlq?${qs.toString()}`, DLQInspectResponseSchema);
+  }
+
+  public async reprocessDLQ(queue: string, count = 10): Promise<DLQReprocessResult> {
+    return this.request('/api/v1/ops/dlq/reprocess', DLQReprocessResultSchema, {
+      method: 'POST',
+      body: JSON.stringify({ queue, count }),
+    });
   }
 }
 

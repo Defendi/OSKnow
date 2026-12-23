@@ -22,6 +22,7 @@ import {
   type CredentialsModalState,
   buildCredentialsModal,
 } from '@/presentation/credentials-modal';
+import { type OpsModalState, buildOpsModal } from '@/presentation/ops-modal';
 
 const UI_STATE_KEY = 'osknow_ui_state';
 
@@ -82,6 +83,8 @@ interface BackofficeState {
   importUploading: boolean;
   credentialsModalOpen: boolean;
   credentialsState: CredentialsModalState;
+  opsModalOpen: boolean;
+  opsState: OpsModalState;
   modal:
     | { kind: 'workspace' }
     | { kind: 'collection'; editing?: Collection }
@@ -142,6 +145,13 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       mcpTokens: [],
       oneTimeSecret: null,
       copiedFeedback: false,
+    },
+    opsModalOpen: false,
+    opsState: {
+      overview: null,
+      dlqInspect: null,
+      feedback: null,
+      loading: false,
     },
     modal: null,
   };
@@ -280,6 +290,19 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     }
   };
 
+  const loadOpsData = async (): Promise<void> => {
+    state.opsState.loading = true;
+    render();
+    try {
+      state.opsState.overview = await api.getOpsOverview();
+    } catch (err: unknown) {
+      handleApiError(err);
+    } finally {
+      state.opsState.loading = false;
+      render();
+    }
+  };
+
   const loadCredentialsData = async (): Promise<void> => {
     if (!state.activeWorkspaceId) return;
     const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
@@ -370,6 +393,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       state.importModalOpen = false;
       state.diffModalOpen = false;
       state.credentialsModalOpen = false;
+      state.opsModalOpen = false;
       state.modal = null;
       render();
     }
@@ -410,6 +434,21 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
             render();
           },
           onRefresh: loadCredentialsData,
+          onError: handleApiError,
+          onRender: render,
+        }),
+      );
+    }
+    if (state.opsModalOpen) {
+      container.appendChild(
+        buildOpsModal({
+          api,
+          state: state.opsState,
+          onClose: () => {
+            state.opsModalOpen = false;
+            render();
+          },
+          onRefresh: loadOpsData,
           onError: handleApiError,
           onRender: render,
         }),
@@ -731,7 +770,23 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       render();
     });
 
-    right.append(searchBtn, credsBtn, themeBtn, toggleInspectorBtn);
+    right.append(searchBtn, credsBtn);
+    const currentWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+    if (isWorkspaceAdmin(currentWs)) {
+      const opsBtn = document.createElement('button');
+      opsBtn.type = 'button';
+      opsBtn.className = 'btn btn-secondary btn-sm';
+      opsBtn.setAttribute('data-testid', 'open-ops-modal');
+      opsBtn.textContent = 'Observabilidade';
+      opsBtn.addEventListener('click', () => {
+        state.opsState.feedback = null;
+        state.opsState.dlqInspect = null;
+        state.opsModalOpen = true;
+        void loadOpsData();
+      });
+      right.appendChild(opsBtn);
+    }
+    right.append(themeBtn, toggleInspectorBtn);
     topbar.append(left, right);
     main.appendChild(topbar);
 

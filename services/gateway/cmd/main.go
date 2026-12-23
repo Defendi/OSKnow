@@ -75,6 +75,7 @@ func main() {
 		CoreServiceURL:   cfg.Require("CORE_SERVICE_URL"),
 		SearchServiceURL: os.Getenv("SEARCH_SERVICE_URL"),
 		AuditServiceURL:  os.Getenv("AUDIT_SERVICE_URL"),
+		ManagementAPIURL: os.Getenv("MANAGEMENT_API_URL"),
 		WebBackofficeURL: os.Getenv("WEB_BACKOFFICE_URL"),
 		SessionValidator: authClient,
 		APIKeyValidator:  authClient,

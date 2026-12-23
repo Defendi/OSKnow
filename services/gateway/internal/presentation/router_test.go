@@ -935,3 +935,53 @@ func TestGateway_MetricsAndTraceparentPropagation(t *testing.T) {
 		t.Fatalf("esperava traceparent e X-Correlation-ID propagados ao upstream, got tp=%q corr=%q", upstreamTraceparent, upstreamCorrID)
 	}
 }
+
+func TestGateway_RoutesOpsToManagementAPIWithHumanSession(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+				User:      domain.SessionUser{ID: "admin-uuid-1", Email: "admin@osknow.dev"},
+				Workspace: &domain.SessionWorkspace{ID: "ws-1", Name: "WS"},
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.NotFoundHandler())
+	defer coreSrv.Close()
+
+	var gotUserID string
+	mgmtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserID = r.Header.Get(HeaderUserID)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"services":[]}`))
+	}))
+	defer mgmtSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		ManagementAPIURL: mgmtSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/ops/overview", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess-admin"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK em /api/v1/ops/overview, obtido %d (%s)", rec.Code, rec.Body.String())
+	}
+	if gotUserID != "admin-uuid-1" {
+		t.Fatalf("esperava X-User-ID=admin-uuid-1 encaminhado para management-api, obtido %q", gotUserID)
+	}
+}

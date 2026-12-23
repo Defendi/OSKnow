@@ -122,6 +122,7 @@ services:
       CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
       SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:-http://search-service:8085}
       AUDIT_SERVICE_URL: ${AUDIT_SERVICE_URL:-http://audit-service:8087}
+      MANAGEMENT_API_URL: ${MANAGEMENT_API_URL:-http://management-api:8083}
       WEB_BACKOFFICE_URL: ${WEB_BACKOFFICE_URL:-http://web-backoffice:80}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
       SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
@@ -165,9 +166,19 @@ services:
       APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: ${MANAGEMENT_PORT:-8083}
+      DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
+      RABBITMQ_MANAGEMENT_URL: ${RABBITMQ_MANAGEMENT_URL:-http://rabbitmq:15672}
+      RABBITMQ_USER: ${RABBITMQ_USER:-osknow}
+      RABBITMQ_PASS: ${RABBITMQ_PASS:-osknow_dev_pass}
       GATEWAY_SERVICE_URL: ${GATEWAY_SERVICE_URL:-http://gateway:8080}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
       CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
+      MANAGEMENT_SERVICE_URL: ${MANAGEMENT_SERVICE_URL:-http://management-api:8083}
+      INGESTION_WORKERS_URL: ${INGESTION_WORKERS_URL:-http://ingestion-workers:8084}
+      SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:-http://search-service:8085}
+      MCP_SERVER_URL: ${MCP_SERVER_URL:-http://mcp-server:8086}
+      AUDIT_SERVICE_URL: ${AUDIT_SERVICE_URL:-http://audit-service:8087}
     ports:
       - "${MANAGEMENT_PORT:-8083}:8083"
     depends_on:
