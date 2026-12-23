@@ -143,3 +143,95 @@ export const ImportBatchDetailSchema = z.object({
     .transform((v) => v ?? []),
 });
 export type ImportBatchDetail = z.infer<typeof ImportBatchDetailSchema>;
+
+export const DocumentRelationSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  source_document_id: z.string(),
+  target_document_id: z.string(),
+  relation_type: z.string(),
+  related_document_id: z.string(),
+  related_title: z.string(),
+  related_notebook_id: z.string(),
+  created_by_user_id: z.string().optional().default(''),
+  created_at: z.string().optional().default(''),
+});
+export type DocumentRelation = z.infer<typeof DocumentRelationSchema>;
+
+export const DiffLineSchema = z.object({
+  type: z.enum(['context', 'added', 'removed']),
+  line_number_from: z.number().int().nullable().optional(),
+  line_number_to: z.number().int().nullable().optional(),
+  content: z.string(),
+});
+export type DiffLine = z.infer<typeof DiffLineSchema>;
+
+export const DocumentDiffSchema = z.object({
+  document_id: z.string(),
+  from_version: z.number().int(),
+  to_version: z.number().int(),
+  from_title: z.string(),
+  to_title: z.string(),
+  title_changed: z.boolean(),
+  summary: z.object({
+    added: z.number().int(),
+    removed: z.number().int(),
+    unchanged: z.number().int(),
+  }),
+  lines: z
+    .array(DiffLineSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+});
+export type DocumentDiff = z.infer<typeof DocumentDiffSchema>;
+
+export const RestoreDocumentResultSchema = z.object({
+  document: DocumentSchema,
+  restored_from_version: z.number().int(),
+});
+export type RestoreDocumentResult = z.infer<typeof RestoreDocumentResultSchema>;
+
+export const MoveDocumentsResultSchema = z.object({
+  target_notebook_id: z.string(),
+  moved_count: z.number().int(),
+  documents: z
+    .array(DocumentSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+});
+export type MoveDocumentsResult = z.infer<typeof MoveDocumentsResultSchema>;
+
+export const SearchModeSchema = z.enum(['hybrid', 'textual', 'semantic', 'metadata']);
+export type SearchMode = z.infer<typeof SearchModeSchema>;
+
+export const SearchHitSchema = z.object({
+  document_id: z.string(),
+  workspace_id: z.string(),
+  notebook_id: z.string(),
+  title: z.string(),
+  origin: z.string(),
+  current_version: z.number().int(),
+  score: z.number(),
+  fts_rank: z.number().int().nullable().optional(),
+  semantic_rank: z.number().int().nullable().optional(),
+  snippet: z.string().optional().default(''),
+  tags: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  updated_at: z.string(),
+});
+export type SearchHit = z.infer<typeof SearchHitSchema>;
+
+export const SearchResponseSchema = z.object({
+  mode: SearchModeSchema,
+  query: z.string(),
+  total: z.number().int(),
+  took_ms: z.number(),
+  items: z
+    .array(SearchHitSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+});
+export type SearchResponse = z.infer<typeof SearchResponseSchema>;

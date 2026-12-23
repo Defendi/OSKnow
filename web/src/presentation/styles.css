@@ -755,6 +755,107 @@ textarea {
   color: var(--status-danger);
 }
 
+.batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  margin-bottom: 0.85rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--accent-primary);
+  border-radius: 8px;
+}
+
+.doc-card-select {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.reading-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.diff-viewer {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  background-color: var(--bg-canvas);
+}
+
+.diff-line {
+  display: flex;
+  gap: 0.65rem;
+  padding: 0.15rem 0.6rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff-line-added {
+  background-color: rgba(21, 128, 61, 0.14);
+  color: var(--status-success);
+}
+
+.diff-line-removed {
+  background-color: rgba(185, 28, 28, 0.14);
+  color: var(--status-danger);
+}
+
+.diff-line-context {
+  color: var(--text-secondary);
+}
+
+.search-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.search-hit-item {
+  width: 100%;
+  text-align: left;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0.65rem 0.8rem;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-bottom: 0.5rem;
+}
+
+.search-hit-item:hover {
+  border-color: var(--accent-primary);
+  background-color: var(--bg-surface-hover);
+}
+
+.relation-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.4rem 0.55rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  font-size: 0.8rem;
+  margin-bottom: 0.35rem;
+}
+
 @media (max-width: 960px) {
   .inspector {
     display: none;

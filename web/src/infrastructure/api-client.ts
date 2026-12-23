@@ -1,7 +1,11 @@
 import {
   type Collection,
   CollectionSchema,
+  type DocumentDiff,
+  DocumentDiffSchema,
   type DocumentItem,
+  type DocumentRelation,
+  DocumentRelationSchema,
   DocumentSchema,
   type DocumentVersion,
   DocumentVersionSchema,
@@ -11,8 +15,15 @@ import {
   ImportBatchSchema,
   type ImportJob,
   ImportJobSchema,
+  type MoveDocumentsResult,
+  MoveDocumentsResultSchema,
   type Notebook,
   NotebookSchema,
+  type RestoreDocumentResult,
+  RestoreDocumentResultSchema,
+  type SearchMode,
+  type SearchResponse,
+  SearchResponseSchema,
   type SessionResponse,
   SessionResponseSchema,
   type Workspace,
@@ -452,6 +463,159 @@ export class ApiClient {
         requeued: z.boolean().optional().default(true),
       }),
       { method: 'POST' },
+    );
+  }
+
+  public async moveDocuments(
+    workspaceId: string,
+    documentIds: string[],
+    targetNotebookId: string,
+  ): Promise<MoveDocumentsResult> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/move`,
+      MoveDocumentsResultSchema,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          document_ids: documentIds,
+          target_notebook_id: targetNotebookId,
+        }),
+      },
+    );
+  }
+
+  public async diffDocumentVersions(
+    workspaceId: string,
+    documentId: string,
+    fromVersion: number,
+    toVersion: number,
+  ): Promise<DocumentDiff> {
+    const qs = new URLSearchParams({
+      from: String(fromVersion),
+      to: String(toVersion),
+    });
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/versions/diff?${qs.toString()}`,
+      DocumentDiffSchema,
+    );
+  }
+
+  public async restoreDocumentVersion(
+    workspaceId: string,
+    documentId: string,
+    versionNumber: number,
+  ): Promise<RestoreDocumentResult> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/versions/${versionNumber}/restore`,
+      RestoreDocumentResultSchema,
+      { method: 'POST' },
+    );
+  }
+
+  public async listDocumentRelations(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<DocumentRelation[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/relations`,
+      z.object({
+        relations: z
+          .array(DocumentRelationSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.relations;
+  }
+
+  public async createDocumentRelation(
+    workspaceId: string,
+    documentId: string,
+    targetDocumentId: string,
+    relationType = 'related',
+  ): Promise<DocumentRelation> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/relations`,
+      z.object({ relation: DocumentRelationSchema }),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          target_document_id: targetDocumentId,
+          relation_type: relationType,
+        }),
+      },
+    );
+    return res.relation;
+  }
+
+  public deleteDocumentRelation(
+    workspaceId: string,
+    documentId: string,
+    relationId: string,
+  ): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/relations/${encodeURIComponent(relationId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async downloadDocumentOriginal(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<{ blob: Blob; filename: string }> {
+    const response = await this.fetcher(
+      `${this.baseUrl}/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/original`,
+      { credentials: 'include' },
+    );
+
+    if (!response.ok) {
+      let message = `Erro HTTP ${response.status}`;
+      try {
+        const rawError: unknown = await response.json();
+        const parsedError = ErrorPayloadSchema.safeParse(rawError);
+        if (parsedError.success) {
+          message = parsedError.data.error ?? parsedError.data.message ?? message;
+        }
+      } catch {
+        // Mantém mensagem padrão quando o corpo de erro não é JSON.
+      }
+      throw new ApiError(response.status, message, mapStatusToCode(response.status));
+    }
+
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    const filename = match?.[1] ?? 'original';
+    const blob = await response.blob();
+    return { blob, filename };
+  }
+
+  public async searchDocuments(
+    workspaceId: string,
+    params: {
+      query: string;
+      mode: SearchMode;
+      notebook_id?: string;
+      tag?: string;
+      origin?: string;
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<SearchResponse> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/search`,
+      SearchResponseSchema,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          query: params.query,
+          mode: params.mode,
+          notebook_id: params.notebook_id || null,
+          tag: params.tag || null,
+          origin: params.origin || null,
+          limit: params.limit ?? 20,
+          offset: params.offset ?? 0,
+        }),
+      },
     );
   }
 }
