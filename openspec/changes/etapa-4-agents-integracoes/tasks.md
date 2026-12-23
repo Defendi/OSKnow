@@ -2,7 +2,7 @@
 
 ## 1. Credenciais Programáticas (`auth` e `gateway` em Go)
 
-- [ ] 1.1 Criar migração SQL para `api_keys` e `mcp_tokens` (hash do segredo, prefixo, `tenant_id`, `user_id`, escopos JSON/relacionais, `read_only`, `expires_at`, `revoked_at`, `last_used_at`), verificando aplicação limpa.
+- [x] 1.1 Criar migração SQL para `api_keys` e `mcp_tokens` (hash do segredo, prefixo, `tenant_id`, `user_id`, escopos JSON/relacionais, `read_only`, `expires_at`, `revoked_at`, `last_used_at`), verificando aplicação limpa.
 - [ ] 1.2 Implementar em `auth` (Go) criação com exibição única, rotação, revogação e validação de `API Keys` (REST) e `Tokens MCP` com interseção dinâmica de permissões do usuário e rejeição cruzada entre canais, verificando com `go test`.
 - [ ] 1.3 Implementar endpoints REST públicos equivalentes no `gateway` (Go) autenticados por `API Key` e atualizar `web-backoffice` (HTML5 + TypeScript) com telas de gestão de API Keys (Admin) e Tokens MCP, verificando com testes de integração e `pnpm test`.
 

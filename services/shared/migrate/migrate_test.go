@@ -119,6 +119,8 @@ func TestIntegrationMigrationsAndConstraints(t *testing.T) {
 		"document_tags",
 		"document_chunks",
 		"document_relations",
+		"api_keys",
+		"mcp_tokens",
 	}
 	for _, table := range requiredTables {
 		var regclass sql.NullString
@@ -292,5 +294,63 @@ func TestIntegrationMigrationsAndConstraints(t *testing.T) {
 	}
 	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_cross_relation`); err != nil {
 		t.Fatalf("falha ao restaurar savepoint: %v", err)
+	}
+
+	// 7. Validar api_keys e mcp_tokens (unicidade de secret_hash, FK de membro e read_only padrão)
+	apiHash := strings.Repeat("a", 64)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO api_keys (workspace_id, created_by_user_id, name, key_prefix, secret_hash, scopes)
+		 VALUES ($1, $2, 'Key Integracao', 'osk_api_1234', $3, '["knowledge:read"]'::jsonb)`,
+		wsA, userID, apiHash,
+	); err != nil {
+		t.Fatalf("falha ao inserir api_key: %v", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_dup_apikey`); err != nil {
+		t.Fatalf("falha ao criar savepoint: %v", err)
+	}
+	if _, dupKeyErr := tx.ExecContext(ctx,
+		`INSERT INTO api_keys (workspace_id, created_by_user_id, name, key_prefix, secret_hash)
+		 VALUES ($1, $2, 'Key Duplicada', 'osk_api_9999', $3)`,
+		wsA, userID, apiHash,
+	); dupKeyErr == nil {
+		t.Fatal("esperava erro de unicidade para secret_hash em api_keys")
+	}
+	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_dup_apikey`); err != nil {
+		t.Fatalf("falha ao restaurar savepoint: %v", err)
+	}
+
+	mcpHash := strings.Repeat("b", 64)
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_mcp_non_member`); err != nil {
+		t.Fatalf("falha ao criar savepoint: %v", err)
+	}
+	if _, nonMemberErr := tx.ExecContext(ctx,
+		`INSERT INTO mcp_tokens (workspace_id, user_id, name, token_prefix, secret_hash)
+		 VALUES ($1, $2, 'Token Sem Vinculo', 'osk_mcp_1234', $3)`,
+		wsA, userID, mcpHash,
+	); nonMemberErr == nil {
+		t.Fatal("esperava erro de FK composta ao criar mcp_token para usuário não membro do workspace")
+	}
+	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_mcp_non_member`); err != nil {
+		t.Fatalf("falha ao restaurar savepoint: %v", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'Membro')`,
+		wsA, userID,
+	); err != nil {
+		t.Fatalf("falha ao inserir membro no workspace A: %v", err)
+	}
+	var readOnlyDefault bool
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO mcp_tokens (workspace_id, user_id, name, token_prefix, secret_hash, scopes)
+		 VALUES ($1, $2, 'Token MCP Leitura', 'osk_mcp_1234', $3, '{"notebook_ids": []}'::jsonb)
+		 RETURNING read_only`,
+		wsA, userID, mcpHash,
+	).Scan(&readOnlyDefault); err != nil {
+		t.Fatalf("falha ao inserir mcp_token válido: %v", err)
+	}
+	if !readOnlyDefault {
+		t.Fatal("esperava read_only = true como padrão em mcp_tokens")
 	}
 }
