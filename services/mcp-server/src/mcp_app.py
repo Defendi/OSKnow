@@ -1,0 +1,113 @@
+"""Servidor FastMCP com middleware fail-closed de Token MCP e /health."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from src.auth_client import AuthClient, MCPAuthError, extract_bearer_token
+from src.internal_client import InternalServiceClient
+from src.logging_utils import clear_correlation_id, set_correlation_id
+from src.models import clear_mcp_context, set_mcp_context
+
+logger = logging.getLogger(__name__)
+
+
+class MCPAuthMiddleware:
+    """Middleware ASGI fail-closed para validar Tokens MCP e rejeitar API Keys REST."""
+
+    def __init__(self, app: ASGIApp, auth_client: AuthClient) -> None:
+        self._app = app
+        self._auth_client = auth_client
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
+        }
+        correlation_id = headers.get("x-correlation-id", "").strip() or str(uuid.uuid4())
+        set_correlation_id(correlation_id)
+
+        try:
+            token = extract_bearer_token(headers.get("authorization"))
+            context = await self._auth_client.validate_mcp_token(
+                token=token,
+                correlation_id=correlation_id,
+            )
+            set_mcp_context(context)
+            await self._app(scope, receive, send)
+        except MCPAuthError as exc:
+            logger.warning(
+                "mcp_auth_rejected",
+                extra={"status_code": exc.status_code, "reason": exc.detail},
+            )
+            response = JSONResponse(
+                status_code=exc.status_code,
+                content={"error": exc.detail},
+                headers={"X-Correlation-ID": correlation_id},
+            )
+            await response(scope, receive, send)
+        finally:
+            clear_mcp_context()
+            clear_correlation_id()
+
+
+def create_mcp_server() -> FastMCP:
+    """Instancia o servidor FastMCP do OSKnow."""
+    return FastMCP(
+        "OSKnow",
+        streamable_http_path="/",
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
+
+def create_asgi_app(
+    auth_client: AuthClient,
+    internal_client: InternalServiceClient,
+    mcp_server: FastMCP | None = None,
+) -> Starlette:
+    """Monta a aplicação ASGI com /health e /mcp protegido por Token MCP."""
+    mcp = mcp_server or create_mcp_server()
+    mcp_http_app = mcp.streamable_http_app()
+    protected_mcp = MCPAuthMiddleware(mcp_http_app, auth_client)
+
+    async def health(_request: Request) -> JSONResponse:
+        auth_ok, core_ok, search_ok = await asyncio.gather(
+            auth_client.check_health(),
+            internal_client.check_core_health(),
+            internal_client.check_search_health(),
+        )
+        healthy = auth_ok and core_ok and search_ok
+        payload: dict[str, Any] = {
+            "status": "healthy" if healthy else "unhealthy",
+            "auth": "ok" if auth_ok else "unavailable",
+            "core": "ok" if core_ok else "unavailable",
+            "search-service": "ok" if search_ok else "unavailable",
+        }
+        return JSONResponse(status_code=200 if healthy else 503, content=payload)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        async with mcp.session_manager.run():
+            yield
+
+    routes = [
+        Route("/health", health, methods=["GET"]),
+        Mount("/mcp", app=protected_mcp),
+    ]
+    return Starlette(routes=routes, lifespan=lifespan)

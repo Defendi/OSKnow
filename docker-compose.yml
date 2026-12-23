@@ -257,6 +257,37 @@ services:
       - osknow-net
     restart: unless-stopped
 
+  mcp-server:
+    build:
+      context: .
+      dockerfile: services/mcp-server/Dockerfile
+    container_name: osknow-mcp-server
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: ${MCP_PORT:-8086}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
+      CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
+      SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:-http://search-service:8085}
+    ports:
+      - "${MCP_PORT:-8086}:8086"
+    depends_on:
+      auth:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+      search-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8086/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   osknow_library_data:
