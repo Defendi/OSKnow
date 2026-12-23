@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 from starlette.testclient import TestClient
 
 from src.auth_client import AuthClient
@@ -116,3 +117,21 @@ def test_mcp_endpoint_accepts_valid_mcp_token_handshake() -> None:
         )
         assert resp.status_code == 200
         assert "OSKnow" in resp.text
+
+
+@pytest.mark.anyio
+async def test_mcp_server_registers_all_6_required_tools() -> None:
+    from src.mcp_app import create_mcp_server
+
+    internal = InternalServiceClient("http://core:8082", "http://search-service:8085")
+    mcp = create_mcp_server(internal)
+    tools = await mcp.list_tools()
+    names = {tool.name for tool in tools}
+    assert names == {
+        "list_collections",
+        "search_knowledge",
+        "search_by_collection",
+        "get_document",
+        "get_document_content",
+        "get_related_documents",
+    }

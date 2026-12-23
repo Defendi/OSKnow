@@ -20,7 +20,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from src.auth_client import AuthClient, MCPAuthError, extract_bearer_token
 from src.internal_client import InternalServiceClient
 from src.logging_utils import clear_correlation_id, set_correlation_id
-from src.models import clear_mcp_context, set_mcp_context
+from src.models import MCPTokenContext, clear_mcp_context, get_mcp_context, set_mcp_context
+from src.tools import MCPKnowledgeTools, MCPToolAccessError
 
 logger = logging.getLogger(__name__)
 
@@ -67,13 +68,115 @@ class MCPAuthMiddleware:
             clear_correlation_id()
 
 
-def create_mcp_server() -> FastMCP:
-    """Instancia o servidor FastMCP do OSKnow."""
-    return FastMCP(
+def _require_context() -> MCPTokenContext:
+    ctx = get_mcp_context()
+    if ctx is None:
+        raise MCPToolAccessError("unauthorized", "contexto de token MCP ausente")
+    return ctx
+
+
+def create_mcp_server(internal_client: InternalServiceClient) -> FastMCP:
+    """Instancia o servidor FastMCP do OSKnow com as 6 ferramentas padronizadas."""
+    mcp = FastMCP(
         "OSKnow",
         streamable_http_path="/",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+    tools = MCPKnowledgeTools(internal_client)
+
+    @mcp.tool(
+        name="list_collections",
+        description="Lista colecoes e cadernos autorizados no escopo do token MCP com paginacao.",
+    )
+    async def list_collections(limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        return await tools.list_collections(_require_context(), limit=limit, offset=offset)
+
+    @mcp.tool(
+        name="search_knowledge",
+        description="Busca conhecimento no workspace respeitando os escopos do token MCP.",
+    )
+    async def search_knowledge(
+        query: str,
+        mode: str = "hybrid",
+        notebook_id: str | None = None,
+        tag: str | None = None,
+        origin: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return await tools.search_knowledge(
+            _require_context(),
+            query=query,
+            mode=mode,
+            notebook_id=notebook_id,
+            tag=tag,
+            origin=origin,
+            limit=limit,
+            offset=offset,
+        )
+
+    @mcp.tool(
+        name="search_by_collection",
+        description="Busca conhecimento restrito a uma colecao dentro do escopo do token MCP.",
+    )
+    async def search_by_collection(
+        collection_id: str,
+        query: str,
+        mode: str = "hybrid",
+        limit: int = 10,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return await tools.search_by_collection(
+            _require_context(),
+            collection_id=collection_id,
+            query=query,
+            mode=mode,
+            limit=limit,
+            offset=offset,
+        )
+
+    @mcp.tool(
+        name="get_document",
+        description="Obtem metadados e proveniencia de um documento autorizado.",
+    )
+    async def get_document(document_id: str) -> dict[str, Any]:
+        return await tools.get_document(_require_context(), document_id=document_id)
+
+    @mcp.tool(
+        name="get_document_content",
+        description="Obtem conteudo processado paginado e versao de um documento autorizado.",
+    )
+    async def get_document_content(
+        document_id: str,
+        version: int | None = None,
+        max_chars: int = 20000,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return await tools.get_document_content(
+            _require_context(),
+            document_id=document_id,
+            version=version,
+            max_chars=max_chars,
+            offset=offset,
+        )
+
+    @mcp.tool(
+        name="get_related_documents",
+        description="Lista documentos relacionados omitindo itens fora do escopo do token MCP.",
+    )
+    async def get_related_documents(
+        document_id: str,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return await tools.get_related_documents(
+            _require_context(),
+            document_id=document_id,
+            limit=limit,
+            offset=offset,
+        )
+
+    return mcp
 
 
 def create_asgi_app(
@@ -82,7 +185,7 @@ def create_asgi_app(
     mcp_server: FastMCP | None = None,
 ) -> Starlette:
     """Monta a aplicação ASGI com /health e /mcp protegido por Token MCP."""
-    mcp = mcp_server or create_mcp_server()
+    mcp = mcp_server or create_mcp_server(internal_client)
     mcp_http_app = mcp.streamable_http_app()
     protected_mcp = MCPAuthMiddleware(mcp_http_app, auth_client)
 
