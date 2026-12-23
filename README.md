@@ -5,6 +5,8 @@
 
 Plataforma **open source** (Licença MIT) de infraestrutura de conhecimento multi-tenant para humanos e agentes, com captura web, importação documental, busca híbrida (Full-Text + vetorial `pgvector`), versionamento imutável, API REST e servidor **Model Context Protocol (MCP)**.
 
+> **Guias para Iniciantes:** Nunca usou Docker, terminal ou extensões locais? Acompanhe a história passo a passo em [Guias do OSKnow](./docs/guias/README.md) (Instalação, Plugins Chrome/Firefox + MCP e Guia de Uso no dia a dia).
+
 ---
 
 ## Arquitetura dos Serviços
