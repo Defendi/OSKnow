@@ -117,6 +117,8 @@ func TestIntegrationMigrationsAndConstraints(t *testing.T) {
 		"document_versions",
 		"tags",
 		"document_tags",
+		"document_chunks",
+		"document_relations",
 	}
 	for _, table := range requiredTables {
 		var regclass sql.NullString
@@ -237,6 +239,58 @@ func TestIntegrationMigrationsAndConstraints(t *testing.T) {
 		t.Fatal("esperava erro ao tentar DELETE em document_versions (imutabilidade)")
 	}
 	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_immutable_delete`); err != nil {
+		t.Fatalf("falha ao restaurar savepoint: %v", err)
+	}
+
+	// 6. Validar document_chunks (pgvector) e document_relations (bloqueio auto-relacionamento e cross-tenant)
+	vecLiteral := "[" + strings.Repeat("0.1,", 383) + "0.1]"
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO document_chunks (workspace_id, document_id, version_id, version_number, model_id, dimensions, chunk_index, content, embedding)
+		 VALUES ($1, $2, $3, 1, 'local-minilm-384', 384, 0, 'Trecho de teste', $4::vector)`,
+		wsA, docA, verID, vecLiteral,
+	); err != nil {
+		t.Fatalf("falha ao inserir chunk vetorial em document_chunks: %v", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_self_relation`); err != nil {
+		t.Fatalf("falha ao criar savepoint: %v", err)
+	}
+	if _, selfErr := tx.ExecContext(ctx,
+		`INSERT INTO document_relations (workspace_id, source_document_id, target_document_id, relation_type, created_by_user_id)
+		 VALUES ($1, $2, $2, 'related', $3)`,
+		wsA, docA, userID,
+	); selfErr == nil {
+		t.Fatal("esperava erro ao criar auto-relacionamento em document_relations")
+	}
+	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_self_relation`); err != nil {
+		t.Fatalf("falha ao restaurar savepoint: %v", err)
+	}
+
+	var nbB, docB string
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO notebooks (workspace_id, collection_id, name, created_by_user_id) VALUES ($1, $2, 'NB B', $3) RETURNING id`,
+		wsB, colB, userID,
+	).Scan(&nbB); err != nil {
+		t.Fatalf("falha ao inserir notebook B: %v", err)
+	}
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO documents (workspace_id, notebook_id, title, author_user_id) VALUES ($1, $2, 'Doc B', $3) RETURNING id`,
+		wsB, nbB, userID,
+	).Scan(&docB); err != nil {
+		t.Fatalf("falha ao inserir documento B: %v", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_cross_relation`); err != nil {
+		t.Fatalf("falha ao criar savepoint: %v", err)
+	}
+	if _, crossRelErr := tx.ExecContext(ctx,
+		`INSERT INTO document_relations (workspace_id, source_document_id, target_document_id, relation_type, created_by_user_id)
+		 VALUES ($1, $2, $3, 'related', $4)`,
+		wsA, docA, docB, userID,
+	); crossRelErr == nil {
+		t.Fatal("esperava erro de FK composta ao relacionar documentos de workspaces distintos")
+	}
+	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_cross_relation`); err != nil {
 		t.Fatalf("falha ao restaurar savepoint: %v", err)
 	}
 }
