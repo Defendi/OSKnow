@@ -65,7 +65,7 @@ Opções do campo `builds` (para `update` e `update-restart`): `all`, `go`, `pyt
 
 ## Portas e Consumo na Rede GoTryx
 
-### Portas locais para Reverse Proxy (Nginx)
+### Portas locais para Reverse Proxy (Nginx — `acervo.gotryx.com.br`)
 Todas expostas exclusivamente em `127.0.0.1`:
 - **Backoffice Web:** `127.0.0.1:13000` (`OSKNOW_WEB_PORT`)
 - **API Gateway:** `127.0.0.1:18080` (`OSKNOW_GATEWAY_PORT`)
