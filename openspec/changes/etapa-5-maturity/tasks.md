@@ -19,4 +19,4 @@
 
 - [x] 4.1 Executar revisão de segurança e scans automatizados (`pnpm audit`, `govulncheck`, `pip-audit`) além de auditoria de licenças compatíveis com **MIT**, garantindo `0` vulnerabilidades críticas/altas.
 - [x] 4.2 Executar testes de carga reproduzíveis validando escalabilidade horizontal idempotente dos workers e metas de latência, registrando resultados.
-- [ ] 4.3 Publicar `LICENSE` (MIT), `README.md` (self-hosting `<= 15 min`), `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` e validar empacotamento reproduzível das imagens Docker e extensão `Clipper` (Chrome/Firefox) em ambiente limpo.
+- [x] 4.3 Publicar `LICENSE` (MIT), `README.md` (self-hosting `<= 15 min`), `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` e validar empacotamento reproduzível das imagens Docker e extensão `Clipper` (Chrome/Firefox) em ambiente limpo.
