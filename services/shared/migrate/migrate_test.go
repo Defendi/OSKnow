@@ -121,6 +121,7 @@ func TestIntegrationMigrationsAndConstraints(t *testing.T) {
 		"document_relations",
 		"api_keys",
 		"mcp_tokens",
+		"audit_events",
 	}
 	for _, table := range requiredTables {
 		var regclass sql.NullString
@@ -352,5 +353,56 @@ func TestIntegrationMigrationsAndConstraints(t *testing.T) {
 	}
 	if !readOnlyDefault {
 		t.Fatal("esperava read_only = true como padrão em mcp_tokens")
+	}
+
+	// 8. Validar audit_events (actor_type, outcome e append-only contra UPDATE)
+	var auditID string
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO audit_events (workspace_id, actor_type, actor_id, credential_prefix, resource_type, resource_id, action, outcome, correlation_id)
+		 VALUES ($1, 'agente', $2, 'osk_mcp_1234', 'document', $3, 'document.read', 'negado', 'corr-test-1')
+		 RETURNING id`,
+		wsA, userID, docA,
+	).Scan(&auditID); err != nil {
+		t.Fatalf("falha ao inserir audit_event válido: %v", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_audit_invalid_actor`); err != nil {
+		t.Fatalf("falha ao criar savepoint: %v", err)
+	}
+	if _, actorErr := tx.ExecContext(ctx,
+		`INSERT INTO audit_events (workspace_id, actor_type, actor_id, resource_type, action, outcome, correlation_id)
+		 VALUES ($1, 'robo', $2, 'document', 'document.read', 'sucesso', 'corr-test-2')`,
+		wsA, userID,
+	); actorErr == nil {
+		t.Fatal("esperava erro de CHECK constraint para actor_type inválido em audit_events")
+	}
+	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_audit_invalid_actor`); err != nil {
+		t.Fatalf("falha ao restaurar savepoint: %v", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_audit_invalid_outcome`); err != nil {
+		t.Fatalf("falha ao criar savepoint: %v", err)
+	}
+	if _, outcomeErr := tx.ExecContext(ctx,
+		`INSERT INTO audit_events (workspace_id, actor_type, actor_id, resource_type, action, outcome, correlation_id)
+		 VALUES ($1, 'humano', $2, 'document', 'document.read', 'desconhecido', 'corr-test-3')`,
+		wsA, userID,
+	); outcomeErr == nil {
+		t.Fatal("esperava erro de CHECK constraint para outcome inválido em audit_events")
+	}
+	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_audit_invalid_outcome`); err != nil {
+		t.Fatalf("falha ao restaurar savepoint: %v", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT sp_audit_immutable`); err != nil {
+		t.Fatalf("falha ao criar savepoint: %v", err)
+	}
+	if _, updErr := tx.ExecContext(ctx,
+		`UPDATE audit_events SET outcome = 'sucesso' WHERE id = $1`, auditID,
+	); updErr == nil {
+		t.Fatal("esperava erro ao tentar UPDATE em audit_events (append-only)")
+	}
+	if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT sp_audit_immutable`); err != nil {
+		t.Fatalf("falha ao restaurar savepoint: %v", err)
 	}
 }

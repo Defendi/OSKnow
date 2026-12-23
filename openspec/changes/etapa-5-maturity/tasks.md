@@ -2,7 +2,7 @@
 
 ## 1. Trilha de Auditoria Unificada (`audit-service`)
 
-- [ ] 1.1 Criar migração SQL para `audit_events` (ator `humano`/`sistema`/`agente`, prefixo mascarado, `tenant_id`, recurso, ação, resultado, `correlation_id`, timestamp) com política de retenção configurável.
+- [x] 1.1 Criar migração SQL para `audit_events` (ator `humano`/`sistema`/`agente`, prefixo mascarado, `tenant_id`, recurso, ação, resultado, `correlation_id`, timestamp) com política de retenção configurável.
 - [ ] 1.2 Implementar publicação assíncrona de eventos críticos no `gateway`, `core`, `auth` e `mcp-server` via RabbitMQ e consumidor/API de consulta e exportação no `audit-service` (Go), verificando `100%` de cobertura sem vazamento de segredos em testes de integração.
 
 ## 2. Quotas Multi-Tenant e Rate Limiting (`gateway`)
