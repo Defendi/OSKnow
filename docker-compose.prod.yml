@@ -23,7 +23,9 @@ services:
       retries: 10
       start_period: 10s
     networks:
-      - osknow_net
+      osknow_net:
+        aliases:
+          - osknow-postgres
     deploy:
       resources:
         limits:
@@ -45,7 +47,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: 8082
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-osknow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}@osknow-postgres:5432/${POSTGRES_DB:-osknow}?sslmode=disable}
       STORAGE_DRIVER: ${STORAGE_DRIVER:-filesystem}
       STORAGE_ROOT: ${STORAGE_ROOT:-/var/lib/osknow/library}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
@@ -63,8 +65,10 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - osknow_net
-      - gotryx_net
+      osknow_net:
+        aliases:
+          - osknow-core
+      gotryx_net:
     deploy:
       resources:
         limits:
@@ -86,7 +90,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: 8081
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-osknow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}@osknow-postgres:5432/${POSTGRES_DB:-osknow}?sslmode=disable}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID obrigatorio}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET obrigatorio}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:?GOOGLE_REDIRECT_URI obrigatorio}
@@ -103,8 +107,10 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - osknow_net
-      - gotryx_net
+      osknow_net:
+        aliases:
+          - osknow-auth
+      gotryx_net:
     deploy:
       resources:
         limits:
@@ -126,7 +132,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: 8085
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-osknow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}@osknow-postgres:5432/${POSTGRES_DB:-osknow}?sslmode=disable}
       OSKNOW_EMBEDDING_PROVIDER: ${OSKNOW_EMBEDDING_PROVIDER:-deterministic}
       OSKNOW_EMBEDDING_MODEL_ID: ${OSKNOW_EMBEDDING_MODEL_ID:-osknow-hash-v1}
       OSKNOW_EMBEDDING_DIMENSIONS: ${OSKNOW_EMBEDDING_DIMENSIONS:-384}
@@ -142,7 +148,9 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - osknow_net
+      osknow_net:
+        aliases:
+          - osknow-search-service
     deploy:
       resources:
         limits:
@@ -163,7 +171,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-osknow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}@osknow-postgres:5432/${POSTGRES_DB:-osknow}?sslmode=disable}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
       INGESTION_QUEUE_NAME: ${INGESTION_QUEUE_NAME:-osknow.ingestion.jobs}
       INGESTION_DLX_NAME: ${INGESTION_DLX_NAME:-osknow.ingestion.dlx}
@@ -184,8 +192,10 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - osknow_net
-      - gotryx_net
+      osknow_net:
+        aliases:
+          - osknow-ingestion-workers
+      gotryx_net:
     deploy:
       resources:
         limits:
@@ -207,7 +217,7 @@ services:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: 8087
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-osknow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}@osknow-postgres:5432/${POSTGRES_DB:-osknow}?sslmode=disable}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
       AUDIT_QUEUE_NAME: ${AUDIT_QUEUE_NAME:-osknow.audit.events}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
@@ -221,8 +231,10 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - osknow_net
-      - gotryx_net
+      osknow_net:
+        aliases:
+          - osknow-audit-service
+      gotryx_net:
     deploy:
       resources:
         limits:
@@ -249,7 +261,9 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - osknow_net
+      osknow_net:
+        aliases:
+          - osknow-web-backoffice
     deploy:
       resources:
         limits:
@@ -271,13 +285,13 @@ services:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: 8080
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
-      AUTH_SERVICE_URL: http://auth:8081
-      CORE_SERVICE_URL: http://core:8082
-      SEARCH_SERVICE_URL: http://search-service:8085
-      AUDIT_SERVICE_URL: http://audit-service:8087
-      MANAGEMENT_API_URL: http://management-api:8083
-      WEB_BACKOFFICE_URL: http://web-backoffice:80
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-osknow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}@osknow-postgres:5432/${POSTGRES_DB:-osknow}?sslmode=disable}
+      AUTH_SERVICE_URL: http://osknow-auth:8081
+      CORE_SERVICE_URL: http://osknow-core:8082
+      SEARCH_SERVICE_URL: http://osknow-search-service:8085
+      AUDIT_SERVICE_URL: http://osknow-audit-service:8087
+      MANAGEMENT_API_URL: http://osknow-management-api:8083
+      WEB_BACKOFFICE_URL: http://osknow-web-backoffice:80
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET obrigatorio}
       RATE_LIMIT_WORKSPACE_RPM: ${RATE_LIMIT_WORKSPACE_RPM:-120}
@@ -307,6 +321,8 @@ services:
       start_period: 10s
     networks:
       osknow_net:
+        aliases:
+          - osknow-gateway
       gotryx_net:
         aliases:
           - osknow-gateway
@@ -331,19 +347,19 @@ services:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: 8083
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-osknow}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}@osknow-postgres:5432/${POSTGRES_DB:-osknow}?sslmode=disable}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
       RABBITMQ_MANAGEMENT_URL: ${RABBITMQ_MANAGEMENT_URL:-http://rabbitmq:15672}
       RABBITMQ_USER: ${RABBITMQ_USER:?RABBITMQ_USER obrigatorio}
       RABBITMQ_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS obrigatorio}
-      GATEWAY_SERVICE_URL: http://gateway:8080
-      AUTH_SERVICE_URL: http://auth:8081
-      CORE_SERVICE_URL: http://core:8082
-      MANAGEMENT_SERVICE_URL: http://management-api:8083
-      INGESTION_WORKERS_URL: http://ingestion-workers:8084
-      SEARCH_SERVICE_URL: http://search-service:8085
-      MCP_SERVER_URL: http://mcp-server:8086
-      AUDIT_SERVICE_URL: http://audit-service:8087
+      GATEWAY_SERVICE_URL: http://osknow-gateway:8080
+      AUTH_SERVICE_URL: http://osknow-auth:8081
+      CORE_SERVICE_URL: http://osknow-core:8082
+      MANAGEMENT_SERVICE_URL: http://osknow-management-api:8083
+      INGESTION_WORKERS_URL: http://osknow-ingestion-workers:8084
+      SEARCH_SERVICE_URL: http://osknow-search-service:8085
+      MCP_SERVER_URL: http://osknow-mcp:8086
+      AUDIT_SERVICE_URL: http://osknow-audit-service:8087
     depends_on:
       gateway:
         condition: service_healthy
@@ -358,8 +374,10 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - osknow_net
-      - gotryx_net
+      osknow_net:
+        aliases:
+          - osknow-management-api
+      gotryx_net:
     deploy:
       resources:
         limits:
@@ -381,9 +399,9 @@ services:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PORT: 8086
-      AUTH_SERVICE_URL: http://auth:8081
-      CORE_SERVICE_URL: http://core:8082
-      SEARCH_SERVICE_URL: http://search-service:8085
+      AUTH_SERVICE_URL: http://osknow-auth:8081
+      CORE_SERVICE_URL: http://osknow-core:8082
+      SEARCH_SERVICE_URL: http://osknow-search-service:8085
     ports:
       - "127.0.0.1:${OSKNOW_MCP_PORT:-18086}:8086"
     depends_on:
@@ -401,6 +419,9 @@ services:
       start_period: 10s
     networks:
       osknow_net:
+        aliases:
+          - osknow-mcp
+          - osknow-mcp-server
       gotryx_net:
         aliases:
           - osknow-mcp
