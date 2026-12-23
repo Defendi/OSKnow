@@ -52,6 +52,7 @@ func main() {
 		},
 		AuthServiceURL:   cfg.Require("AUTH_SERVICE_URL"),
 		CoreServiceURL:   cfg.Require("CORE_SERVICE_URL"),
+		SearchServiceURL: os.Getenv("SEARCH_SERVICE_URL"),
 		WebBackofficeURL: os.Getenv("WEB_BACKOFFICE_URL"),
 		SessionValidator: authClient,
 		Logger:           logger,

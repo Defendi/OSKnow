@@ -23,6 +23,7 @@ type RouterConfig struct {
 	HealthChecks     map[string]health.DependencyCheck
 	AuthServiceURL   string
 	CoreServiceURL   string
+	SearchServiceURL string
 	WebBackofficeURL string
 	SessionValidator domain.SessionValidator
 	Logger           *slog.Logger
@@ -61,6 +62,14 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 
 	authProxy := newReverseProxy(authTarget, false, logger)
 	coreProxy := newReverseProxy(coreTarget, true, logger)
+	var searchProxy http.Handler
+	if strings.TrimSpace(cfg.SearchServiceURL) != "" {
+		searchTarget, err := parseServiceURL("SEARCH_SERVICE_URL", cfg.SearchServiceURL)
+		if err != nil {
+			return nil, err
+		}
+		searchProxy = newReverseProxy(searchTarget, true, logger)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("gateway", cfg.HealthChecks, 1500*time.Millisecond))
@@ -73,7 +82,14 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 	mux.Handle("/auth", guardedAuthProxy)
 
 	// Rotas protegidas da API (/api/*) com validação fail-closed de sessão e bloqueio de escritas sem banco.
-	protectedAPI := writeGuard(requireSession(cfg.SessionValidator, logger, coreProxy))
+	apiUpstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if searchProxy != nil && isWorkspaceSearchPath(r.URL.Path) {
+			searchProxy.ServeHTTP(w, r)
+			return
+		}
+		coreProxy.ServeHTTP(w, r)
+	})
+	protectedAPI := writeGuard(requireSession(cfg.SessionValidator, logger, apiUpstream))
 	mux.Handle("/api/", protectedAPI)
 	mux.Handle("/api", protectedAPI)
 
@@ -99,6 +115,17 @@ func backofficeOrFallbackHandler(validator domain.SessionValidator, logger *slog
 		}
 		protectedHandler.ServeHTTP(w, r)
 	})
+}
+
+func isWorkspaceSearchPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	const prefix = "/api/v1/workspaces/"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(trimmed, prefix)
+	parts := strings.Split(rest, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] == "search"
 }
 
 func isPublicBackofficePath(path string) bool {

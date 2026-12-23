@@ -432,3 +432,60 @@ func TestGateway_WriteGuard_BlocksWritesOnDBFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestGateway_SearchProxy_ForwardsSearchWithInjectedIdentity(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"user":{"id":"usr-123","email":"a@b.com"},"workspace":{"id":"ws-999","name":"WS"}}`))
+	}))
+	defer authSrv.Close()
+
+	coreCalled := false
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coreCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer coreSrv.Close()
+
+	searchCalled := false
+	searchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		searchCalled = true
+		if r.Header.Get(HeaderUserID) != "usr-123" {
+			t.Errorf("esperava X-User-ID=usr-123, obtido %q", r.Header.Get(HeaderUserID))
+		}
+		if r.Header.Get(HeaderTenantID) != "ws-999" {
+			t.Errorf("esperava X-Tenant-ID=ws-999, obtido %q", r.Header.Get(HeaderTenantID))
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer searchSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks: map[string]health.DependencyCheck{
+			"postgres": func(ctx context.Context) error { return nil },
+		},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SearchServiceURL: searchSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-999/search?q=teste", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "valid-session"})
+	req.Header.Set(HeaderUserID, "spoofed-user")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK, obtido %d", rec.Code)
+	}
+	if !searchCalled {
+		t.Fatal("esperava encaminhamento para search-service")
+	}
+	if coreCalled {
+		t.Fatal("não esperava chamada ao core para rota de busca")
+	}
+}

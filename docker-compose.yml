@@ -117,6 +117,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
       CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
+      SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:-http://search-service:8085}
       WEB_BACKOFFICE_URL: ${WEB_BACKOFFICE_URL:-http://web-backoffice:80}
       SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
     ports:
@@ -127,6 +128,8 @@ services:
       auth:
         condition: service_healthy
       core:
+        condition: service_healthy
+      search-service:
         condition: service_healthy
       web-backoffice:
         condition: service_started
@@ -216,6 +219,36 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8084/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
+  search-service:
+    build:
+      context: .
+      dockerfile: services/search-service/Dockerfile
+    container_name: osknow-search-service
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: ${SEARCH_PORT:-8085}
+      DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+      OSKNOW_EMBEDDING_PROVIDER: ${OSKNOW_EMBEDDING_PROVIDER:-deterministic}
+      OSKNOW_EMBEDDING_MODEL_ID: ${OSKNOW_EMBEDDING_MODEL_ID:-osknow-hash-v1}
+      OSKNOW_EMBEDDING_DIMENSIONS: ${OSKNOW_EMBEDDING_DIMENSIONS:-384}
+      OSKNOW_EMBEDDING_API_URL: ${OSKNOW_EMBEDDING_API_URL:-}
+      OSKNOW_EMBEDDING_API_KEY: ${OSKNOW_EMBEDDING_API_KEY:-}
+    ports:
+      - "${SEARCH_PORT:-8085}:8085"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8085/health', timeout=2)"]
       interval: 10s
       timeout: 3s
       retries: 5

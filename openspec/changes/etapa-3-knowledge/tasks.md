@@ -8,7 +8,7 @@
 ## 2. Workers de Indexação e `search-service` (`Python / FastAPI`)
 
 - [x] 2.1 Implementar `EmbeddingProvider` abstrato em Python (com provedor local/determinístico de referência e suporte configurável a provedores externos) e consumidor RabbitMQ para chunking e atualização assíncrona de `tsvector` e vetores `pgvector`, verificando com `pytest`.
-- [ ] 2.2 Implementar `search-service` (FastAPI em container Docker) com busca textual, por metadados, semântica e híbrida (RRF), sanitização de queries, snippets e filtro estrito por `tenant_id` e `notebook_ids` autorizados, verificando `Zero Leakage` e latência em testes de integração contra PostgreSQL + `pgvector`.
+- [x] 2.2 Implementar `search-service` (FastAPI em container Docker) com busca textual, por metadados, semântica e híbrida (RRF), sanitização de queries, snippets e filtro estrito por `tenant_id` e `notebook_ids` autorizados, verificando `Zero Leakage` e latência em testes de integração contra PostgreSQL + `pgvector`.
 
 ## 3. Evolução do Backoffice HTML5 (`web-backoffice`) e Validação Ponta a Ponta
 
