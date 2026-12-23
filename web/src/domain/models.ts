@@ -235,3 +235,67 @@ export const SearchResponseSchema = z.object({
     .transform((v) => v ?? []),
 });
 export type SearchResponse = z.infer<typeof SearchResponseSchema>;
+
+export function isWorkspaceAdmin(workspace?: Pick<Workspace, 'role'> | null): boolean {
+  return workspace?.role === 'Administrador';
+}
+
+export const APIKeySchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  created_by_user_id: z.string().optional().default(''),
+  name: z.string(),
+  key_prefix: z.string(),
+  scopes: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  read_only: z.boolean().optional().default(false),
+  expires_at: z.string().nullable().optional(),
+  revoked_at: z.string().nullable().optional(),
+  last_used_at: z.string().nullable().optional(),
+  created_at: z.string(),
+});
+export type APIKey = z.infer<typeof APIKeySchema>;
+
+export const APIKeyCreatedSchema = z.object({
+  api_key: APIKeySchema,
+  secret: z.string(),
+});
+export type APIKeyCreated = z.infer<typeof APIKeyCreatedSchema>;
+
+export const MCPTokenScopesSchema = z.object({
+  collection_ids: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  notebook_ids: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+});
+export type MCPTokenScopes = z.infer<typeof MCPTokenScopesSchema>;
+
+export const MCPTokenSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  user_id: z.string(),
+  name: z.string(),
+  token_prefix: z.string(),
+  scopes: MCPTokenScopesSchema,
+  read_only: z.boolean().optional().default(true),
+  expires_at: z.string().nullable().optional(),
+  revoked_at: z.string().nullable().optional(),
+  last_used_at: z.string().nullable().optional(),
+  created_at: z.string(),
+});
+export type MCPToken = z.infer<typeof MCPTokenSchema>;
+
+export const MCPTokenCreatedSchema = z.object({
+  mcp_token: MCPTokenSchema,
+  secret: z.string(),
+});
+export type MCPTokenCreated = z.infer<typeof MCPTokenCreatedSchema>;

@@ -351,6 +351,176 @@ func TestGateway_AuthServiceFailure_FailClosed(t *testing.T) {
 	}
 }
 
+func TestGateway_APIKey_ReadSearchWriteIngestAndGuards(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/api-keys/validate" {
+			t.Fatalf("path inesperado no auth: %s", r.URL.Path)
+		}
+		var req struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Token {
+		case "osk_live_readonly":
+			_ = json.NewEncoder(w).Encode(domain.APIKeyValidation{
+				Valid:           true,
+				KeyID:           "key-ro",
+				WorkspaceID:     "ws-111",
+				CreatedByUserID: "usr-admin-1",
+				Scopes:          []string{"read", "write"},
+				ReadOnly:        true,
+			})
+		case "osk_live_ingest":
+			_ = json.NewEncoder(w).Encode(domain.APIKeyValidation{
+				Valid:           true,
+				KeyID:           "key-ing",
+				WorkspaceID:     "ws-111",
+				CreatedByUserID: "usr-admin-1",
+				Scopes:          []string{"read", "ingest"},
+				ReadOnly:        false,
+			})
+		case "osk_live_full":
+			_ = json.NewEncoder(w).Encode(domain.APIKeyValidation{
+				Valid:           true,
+				KeyID:           "key-full",
+				WorkspaceID:     "ws-111",
+				CreatedByUserID: "usr-admin-1",
+				Scopes:          []string{"read", "write", "ingest"},
+				ReadOnly:        false,
+			})
+		case "osk_mcp_123":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer authSrv.Close()
+
+	var (
+		coreUserID     string
+		coreTenantID   string
+		coreAuthMethod string
+		searchCalled   bool
+		searchAuthMeth string
+	)
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coreUserID = r.Header.Get(HeaderUserID)
+		coreTenantID = r.Header.Get(HeaderTenantID)
+		coreAuthMethod = r.Header.Get(HeaderAuthMethod)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer coreSrv.Close()
+
+	searchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		searchCalled = true
+		searchAuthMeth = r.Header.Get(HeaderAuthMethod)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer searchSrv.Close()
+
+	client := infrastructure.NewAuthClient(authSrv.URL, time.Second)
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SearchServiceURL: searchSrv.URL,
+		SessionValidator: client,
+		APIKeyValidator:  client,
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// 1. Leitura com Authorization: Bearer osk_live_readonly -> 200 e injeta headers
+	reqRead := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-111/collections", nil)
+	reqRead.Header.Set("Authorization", "Bearer osk_live_readonly")
+	reqRead.Header.Set(HeaderAuthMethod, "spoofed")
+	recRead := httptest.NewRecorder()
+	router.ServeHTTP(recRead, reqRead)
+	if recRead.Code != http.StatusOK {
+		t.Fatalf("esperava 200 na leitura com API Key, obtido %d: %s", recRead.Code, recRead.Body.String())
+	}
+	if coreUserID != "usr-admin-1" || coreTenantID != "ws-111" || coreAuthMethod != "api_key" {
+		t.Fatalf("headers injetados incorretos: user=%q tenant=%q method=%q", coreUserID, coreTenantID, coreAuthMethod)
+	}
+
+	// 2. Busca (POST .../search) com API Key read_only -> permitida no search-service
+	reqSearch := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-111/search", nil)
+	reqSearch.Header.Set(HeaderAPIKey, "osk_live_readonly")
+	recSearch := httptest.NewRecorder()
+	router.ServeHTTP(recSearch, reqSearch)
+	if recSearch.Code != http.StatusOK || !searchCalled || searchAuthMeth != "api_key" {
+		t.Fatalf("esperava 200 no search-service com API Key readonly, obtido %d (called=%v method=%q)", recSearch.Code, searchCalled, searchAuthMeth)
+	}
+
+	// 3. Escrita com API Key read_only -> 403 Forbidden
+	reqWriteRO := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-111/documents", nil)
+	reqWriteRO.Header.Set("Authorization", "Bearer osk_live_readonly")
+	recWriteRO := httptest.NewRecorder()
+	router.ServeHTTP(recWriteRO, reqWriteRO)
+	if recWriteRO.Code != http.StatusForbidden {
+		t.Fatalf("esperava 403 para escrita em API Key read_only, obtido %d", recWriteRO.Code)
+	}
+
+	// 4. Ingestão (/imports) com escopo ingest -> 200 OK; escrita normal (/documents) com apenas ingest -> 403
+	reqIngest := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-111/imports", nil)
+	reqIngest.Header.Set(HeaderAPIKey, "osk_live_ingest")
+	recIngest := httptest.NewRecorder()
+	router.ServeHTTP(recIngest, reqIngest)
+	if recIngest.Code != http.StatusOK {
+		t.Fatalf("esperava 200 para ingestão com escopo ingest, obtido %d", recIngest.Code)
+	}
+
+	reqDocNoWrite := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-111/documents", nil)
+	reqDocNoWrite.Header.Set(HeaderAPIKey, "osk_live_ingest")
+	recDocNoWrite := httptest.NewRecorder()
+	router.ServeHTTP(recDocNoWrite, reqDocNoWrite)
+	if recDocNoWrite.Code != http.StatusForbidden {
+		t.Fatalf("esperava 403 para POST /documents sem escopo write, obtido %d", recDocNoWrite.Code)
+	}
+
+	// 5. Escrita com escopo write -> 200 OK
+	reqWriteFull := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces/ws-111/documents", nil)
+	reqWriteFull.Header.Set("Authorization", "Bearer osk_live_full")
+	recWriteFull := httptest.NewRecorder()
+	router.ServeHTTP(recWriteFull, reqWriteFull)
+	if recWriteFull.Code != http.StatusOK {
+		t.Fatalf("esperava 200 para escrita com escopo write, obtido %d", recWriteFull.Code)
+	}
+
+	// 6. Bloqueio cross-tenant -> 403 Forbidden
+	reqCross := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-outro/collections", nil)
+	reqCross.Header.Set("Authorization", "Bearer osk_live_full")
+	recCross := httptest.NewRecorder()
+	router.ServeHTTP(recCross, reqCross)
+	if recCross.Code != http.StatusForbidden {
+		t.Fatalf("esperava 403 cross-tenant, obtido %d", recCross.Code)
+	}
+
+	// 7. Rejeição de Token MCP no canal REST -> 403 Forbidden
+	reqMCP := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-111/collections", nil)
+	reqMCP.Header.Set("Authorization", "Bearer osk_mcp_123")
+	recMCP := httptest.NewRecorder()
+	router.ServeHTTP(recMCP, reqMCP)
+	if recMCP.Code != http.StatusForbidden {
+		t.Fatalf("esperava 403 para Token MCP no gateway REST, obtido %d", recMCP.Code)
+	}
+
+	// 8. Gestão de api-keys/mcp-tokens exige sessão humana (API Key não autoriza) -> 401
+	reqMgmt := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-111/api-keys", nil)
+	reqMgmt.Header.Set("Authorization", "Bearer osk_live_full")
+	recMgmt := httptest.NewRecorder()
+	router.ServeHTTP(recMgmt, reqMgmt)
+	if recMgmt.Code != http.StatusUnauthorized {
+		t.Fatalf("esperava 401 para gestão de api-keys sem sessão humana, obtido %d", recMgmt.Code)
+	}
+}
+
 func TestGatewayHealth_FailClosed_DoesNotLeakCredentials(t *testing.T) {
 	router, err := NewRouter(RouterConfig{
 		HealthChecks: map[string]health.DependencyCheck{

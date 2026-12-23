@@ -18,6 +18,8 @@ const (
 	HeaderTenantID      = "X-Tenant-ID"
 	HeaderWorkspaceID   = "X-Workspace-ID"
 	HeaderUserEmail     = "X-User-Email"
+	HeaderAuthMethod    = "X-Auth-Method"
+	HeaderAPIKey        = "X-API-Key"
 	SessionCookieName   = "osknow_session"
 )
 
@@ -26,6 +28,7 @@ var spoofedIdentityHeaders = []string{
 	HeaderTenantID,
 	HeaderWorkspaceID,
 	HeaderUserEmail,
+	HeaderAuthMethod,
 }
 
 type contextKey string

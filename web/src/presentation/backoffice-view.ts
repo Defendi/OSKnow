@@ -13,9 +13,14 @@ import {
   type User,
   type Workspace,
   canEditResource,
+  isWorkspaceAdmin,
 } from '@/domain/models';
 import { renderSafeMarkdown } from '@/domain/security';
 import { type ApiClient, ApiError } from '@/infrastructure/api-client';
+import {
+  type CredentialsModalState,
+  buildCredentialsModal,
+} from '@/presentation/credentials-modal';
 
 const UI_STATE_KEY = 'osknow_ui_state';
 
@@ -73,6 +78,8 @@ interface BackofficeState {
   activeImportBatchId: string;
   activeImportJobs: ImportJob[];
   importUploading: boolean;
+  credentialsModalOpen: boolean;
+  credentialsState: CredentialsModalState;
   modal:
     | { kind: 'workspace' }
     | { kind: 'collection'; editing?: Collection }
@@ -125,6 +132,14 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     activeImportBatchId: '',
     activeImportJobs: [],
     importUploading: false,
+    credentialsModalOpen: false,
+    credentialsState: {
+      activeTab: 'mcp-tokens',
+      apiKeys: [],
+      mcpTokens: [],
+      oneTimeSecret: null,
+      copiedFeedback: false,
+    },
     modal: null,
   };
 
@@ -260,6 +275,24 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     }
   };
 
+  const loadCredentialsData = async (): Promise<void> => {
+    if (!state.activeWorkspaceId) return;
+    const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+    const admin = isWorkspaceAdmin(activeWs);
+    try {
+      const mcpTokens = await api.listMCPTokens(state.activeWorkspaceId);
+      state.credentialsState.mcpTokens = mcpTokens;
+      if (admin) {
+        state.credentialsState.apiKeys = await api.listAPIKeys(state.activeWorkspaceId);
+      } else {
+        state.credentialsState.apiKeys = [];
+      }
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
   const openDiffModal = async (): Promise<void> => {
     if (!state.activeDocument || state.versions.length < 2) return;
     const sorted = [...state.versions].sort((a, b) => a.version_number - b.version_number);
@@ -331,6 +364,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       state.searchOpen = false;
       state.importModalOpen = false;
       state.diffModalOpen = false;
+      state.credentialsModalOpen = false;
       state.modal = null;
       render();
     }
@@ -356,6 +390,25 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     }
     if (state.diffModalOpen) {
       container.appendChild(buildDiffModal());
+    }
+    if (state.credentialsModalOpen) {
+      const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+      container.appendChild(
+        buildCredentialsModal({
+          api,
+          workspace: activeWs,
+          collections: state.collections,
+          notebooks: state.notebooks,
+          state: state.credentialsState,
+          onClose: () => {
+            state.credentialsModalOpen = false;
+            render();
+          },
+          onRefresh: loadCredentialsData,
+          onError: handleApiError,
+          onRender: render,
+        }),
+      );
     }
     if (state.modal) {
       container.appendChild(buildActionModal(state.modal));
@@ -608,6 +661,20 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       render();
     });
 
+    const credsBtn = document.createElement('button');
+    credsBtn.type = 'button';
+    credsBtn.className = 'btn btn-secondary btn-sm';
+    credsBtn.setAttribute('data-testid', 'open-credentials-modal');
+    credsBtn.textContent = 'Integrações / Chaves';
+    credsBtn.addEventListener('click', () => {
+      const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+      state.credentialsState.activeTab = isWorkspaceAdmin(activeWs) ? 'api-keys' : 'mcp-tokens';
+      state.credentialsState.oneTimeSecret = null;
+      state.credentialsModalOpen = true;
+      render();
+      void loadCredentialsData();
+    });
+
     const themeBtn = document.createElement('button');
     themeBtn.type = 'button';
     themeBtn.className = 'btn btn-secondary btn-sm';
@@ -631,7 +698,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       render();
     });
 
-    right.append(searchBtn, themeBtn, toggleInspectorBtn);
+    right.append(searchBtn, credsBtn, themeBtn, toggleInspectorBtn);
     topbar.append(left, right);
     main.appendChild(topbar);
 

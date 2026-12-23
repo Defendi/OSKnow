@@ -16,7 +16,16 @@ import (
 	"github.com/osknow/osknow/services/shared/health"
 )
 
-const sessionInfoContextKey contextKey = "session_info"
+const (
+	sessionInfoContextKey  contextKey = "session_info"
+	authIdentityContextKey contextKey = "auth_identity"
+)
+
+type authIdentity struct {
+	userID     string
+	tenantID   string
+	authMethod string
+}
 
 // RouterConfig agrupa as dependências para inicialização do roteador HTTP do gateway.
 type RouterConfig struct {
@@ -26,6 +35,7 @@ type RouterConfig struct {
 	SearchServiceURL string
 	WebBackofficeURL string
 	SessionValidator domain.SessionValidator
+	APIKeyValidator  domain.APIKeyValidator
 	Logger           *slog.Logger
 }
 
@@ -87,7 +97,14 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		writeJSONError(w, http.StatusNotFound, "rota não encontrada")
 	})
 
-	// Rotas protegidas da API (/api/*) com validação fail-closed de sessão e bloqueio de escritas sem banco.
+	apiKeyValidator := cfg.APIKeyValidator
+	if apiKeyValidator == nil {
+		if v, ok := cfg.SessionValidator.(domain.APIKeyValidator); ok {
+			apiKeyValidator = v
+		}
+	}
+
+	// Rotas protegidas da API (/api/*) com validação fail-closed (sessão humana ou API Key em rotas de workspace).
 	apiUpstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isWorkspaceCredentialPath(r.URL.Path) {
 			authProtectedProxy.ServeHTTP(w, r)
@@ -99,7 +116,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		}
 		coreProxy.ServeHTTP(w, r)
 	})
-	protectedAPI := writeGuard(requireSession(cfg.SessionValidator, logger, apiUpstream))
+	protectedAPI := writeGuard(requireAPIAuth(cfg.SessionValidator, apiKeyValidator, logger, apiUpstream))
 	mux.Handle("/api/", protectedAPI)
 	mux.Handle("/api", protectedAPI)
 
@@ -190,8 +207,155 @@ func requireSession(validator domain.SessionValidator, logger *slog.Logger, next
 
 		setAuditContext(r.Context(), info.User.ID, info.Workspace.ID)
 		ctx := context.WithValue(r.Context(), sessionInfoContextKey, info)
+		ctx = context.WithValue(ctx, authIdentityContextKey, &authIdentity{
+			userID:   info.User.ID,
+			tenantID: info.Workspace.ID,
+		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator domain.APIKeyValidator, logger *slog.Logger, next http.Handler) http.Handler {
+	sessionHandler := requireSession(sessionValidator, logger, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Gestão de api-keys e mcp-tokens exige estritamente sessão humana.
+		if isWorkspaceCredentialPath(r.URL.Path) {
+			sessionHandler.ServeHTTP(w, r)
+			return
+		}
+
+		rawAPIKey, hasAPIKey := extractAPIKey(r)
+		if !hasAPIKey {
+			sessionHandler.ServeHTTP(w, r)
+			return
+		}
+
+		if apiKeyValidator == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "validação de API Key indisponível")
+			return
+		}
+
+		corrID := CorrelationIDFromContext(r.Context())
+		wsID, ok := extractWorkspaceIDFromPath(r.URL.Path)
+		if !ok {
+			writeJSONError(w, http.StatusForbidden, "API Key permitida apenas em rotas de workspace")
+			return
+		}
+
+		val, err := apiKeyValidator.ValidateAPIKey(r.Context(), rawAPIKey, corrID)
+		if err != nil {
+			switch {
+			case errors.Is(err, domain.ErrUnauthorized):
+				writeJSONError(w, http.StatusUnauthorized, "API Key inválida, revogada ou expirada")
+			case errors.Is(err, domain.ErrForbidden):
+				writeJSONError(w, http.StatusForbidden, "credencial não permitida no canal REST")
+			default:
+				logger.Error("api_key_validation_failed", "correlation_id", corrID, "error", err)
+				writeJSONError(w, http.StatusServiceUnavailable, "serviço de autenticação indisponível")
+			}
+			return
+		}
+
+		if val == nil || !val.Valid || strings.TrimSpace(val.WorkspaceID) == "" || strings.TrimSpace(val.CreatedByUserID) == "" {
+			writeJSONError(w, http.StatusUnauthorized, "API Key inválida, revogada ou expirada")
+			return
+		}
+
+		if val.WorkspaceID != wsID {
+			writeJSONError(w, http.StatusForbidden, "API Key não pertence ao workspace solicitado")
+			return
+		}
+
+		if errMsg := authorizeAPIKeyRequest(r.Method, r.URL.Path, val); errMsg != "" {
+			writeJSONError(w, http.StatusForbidden, errMsg)
+			return
+		}
+
+		setAuditContext(r.Context(), val.CreatedByUserID, val.WorkspaceID)
+		ctx := context.WithValue(r.Context(), authIdentityContextKey, &authIdentity{
+			userID:     val.CreatedByUserID,
+			tenantID:   val.WorkspaceID,
+			authMethod: "api_key",
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func extractAPIKey(r *http.Request) (string, bool) {
+	if apiKey := strings.TrimSpace(r.Header.Get(HeaderAPIKey)); apiKey != "" {
+		return apiKey, true
+	}
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(authz), "bearer ") {
+		if tok := strings.TrimSpace(authz[7:]); tok != "" {
+			return tok, true
+		}
+	}
+	return "", false
+}
+
+func extractWorkspaceIDFromPath(path string) (string, bool) {
+	trimmed := strings.TrimSuffix(path, "/")
+	const prefix = "/api/v1/workspaces/"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(trimmed, prefix)
+	parts := strings.Split(rest, "/")
+	if len(parts) < 1 || strings.TrimSpace(parts[0]) == "" {
+		return "", false
+	}
+	return parts[0], true
+}
+
+func isWorkspaceIngestPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	const prefix = "/api/v1/workspaces/"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(trimmed, prefix)
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || parts[0] == "" {
+		return false
+	}
+	return parts[1] == "imports" || parts[1] == "clipper"
+}
+
+func authorizeAPIKeyRequest(method, path string, val *domain.APIKeyValidation) string {
+	isSearch := method == http.MethodPost && isWorkspaceSearchPath(path)
+	isReadMethod := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions || isSearch
+
+	if isReadMethod {
+		if !hasScope(val.Scopes, "read") {
+			return "API Key sem escopo read para esta operação"
+		}
+		return ""
+	}
+
+	if val.ReadOnly {
+		return "API Key somente leitura não permite operações de escrita"
+	}
+
+	if isWorkspaceIngestPath(path) {
+		if !hasScope(val.Scopes, "ingest") && !hasScope(val.Scopes, "write") {
+			return "API Key sem escopo ingest ou write para esta operação"
+		}
+		return ""
+	}
+
+	if !hasScope(val.Scopes, "write") {
+		return "API Key sem escopo write para esta operação"
+	}
+	return ""
+}
+
+func hasScope(scopes []string, target string) bool {
+	for _, s := range scopes {
+		if strings.EqualFold(strings.TrimSpace(s), target) {
+			return true
+		}
+	}
+	return false
 }
 
 func handleUnauthorized(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +382,13 @@ func newReverseProxy(target *url.URL, injectIdentity bool, logger *slog.Logger) 
 			}
 
 			if injectIdentity {
-				if info, ok := pr.In.Context().Value(sessionInfoContextKey).(*domain.SessionInfo); ok && info != nil {
+				if id, ok := pr.In.Context().Value(authIdentityContextKey).(*authIdentity); ok && id != nil {
+					pr.Out.Header.Set(HeaderUserID, id.userID)
+					pr.Out.Header.Set(HeaderTenantID, id.tenantID)
+					if id.authMethod != "" {
+						pr.Out.Header.Set(HeaderAuthMethod, id.authMethod)
+					}
+				} else if info, ok := pr.In.Context().Value(sessionInfoContextKey).(*domain.SessionInfo); ok && info != nil {
 					pr.Out.Header.Set(HeaderUserID, info.User.ID)
 					if info.Workspace != nil {
 						pr.Out.Header.Set(HeaderTenantID, info.Workspace.ID)

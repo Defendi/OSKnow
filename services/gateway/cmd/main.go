@@ -55,6 +55,7 @@ func main() {
 		SearchServiceURL: os.Getenv("SEARCH_SERVICE_URL"),
 		WebBackofficeURL: os.Getenv("WEB_BACKOFFICE_URL"),
 		SessionValidator: authClient,
+		APIKeyValidator:  authClient,
 		Logger:           logger,
 	})
 	if err != nil {

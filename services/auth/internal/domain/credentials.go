@@ -47,11 +47,12 @@ type APIKeyCreated struct {
 
 // APIKeyValidation representa o contexto autorizado após validação de uma API Key REST.
 type APIKeyValidation struct {
-	Valid       bool     `json:"valid"`
-	KeyID       string   `json:"key_id"`
-	WorkspaceID string   `json:"workspace_id"`
-	Scopes      []string `json:"scopes"`
-	ReadOnly    bool     `json:"read_only"`
+	Valid           bool     `json:"valid"`
+	KeyID           string   `json:"key_id"`
+	WorkspaceID     string   `json:"workspace_id"`
+	CreatedByUserID string   `json:"created_by_user_id"`
+	Scopes          []string `json:"scopes"`
+	ReadOnly        bool     `json:"read_only"`
 }
 
 // MCPTokenScopes define os escopos declarados em um Token MCP.

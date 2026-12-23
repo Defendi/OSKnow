@@ -1,6 +1,7 @@
 package infrastructure
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -99,4 +100,60 @@ func (c *AuthClient) ValidateSession(ctx context.Context, sessionToken string, c
 	}
 
 	return &info, nil
+}
+
+// ValidateAPIKey consulta POST /internal/api-keys/validate no serviço auth enviando o token bruto.
+func (c *AuthClient) ValidateAPIKey(ctx context.Context, rawToken string, correlationID string) (*domain.APIKeyValidation, error) {
+	token := strings.TrimSpace(rawToken)
+	if token == "" {
+		return nil, domain.ErrUnauthorized
+	}
+
+	payload, err := json.Marshal(struct {
+		Token string `json:"token"`
+	}{Token: token})
+	if err != nil {
+		return nil, fmt.Errorf("%w: erro ao serializar validação de API Key: %v", domain.ErrAuthUnavailable, err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/internal/api-keys/validate", bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", domain.ErrAuthUnavailable, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(correlationID) != "" {
+		req.Header.Set("X-Correlation-ID", correlationID)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", domain.ErrAuthUnavailable, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, domain.ErrUnauthorized
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, domain.ErrForbidden
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: status inesperado %d", domain.ErrAuthUnavailable, resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthResponseBytes))
+	if err != nil {
+		return nil, fmt.Errorf("%w: erro ao ler resposta de API Key: %v", domain.ErrAuthUnavailable, err)
+	}
+
+	var val domain.APIKeyValidation
+	if err := json.Unmarshal(body, &val); err != nil {
+		return nil, fmt.Errorf("%w: payload de API Key inválido: %v", domain.ErrAuthUnavailable, err)
+	}
+
+	if !val.Valid || strings.TrimSpace(val.WorkspaceID) == "" || strings.TrimSpace(val.CreatedByUserID) == "" {
+		return nil, domain.ErrUnauthorized
+	}
+
+	return &val, nil
 }

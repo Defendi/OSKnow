@@ -7,8 +7,10 @@ import (
 )
 
 var (
-	// ErrUnauthorized indica sessão ausente, inválida, expirada ou revogada.
-	ErrUnauthorized = errors.New("sessão inválida ou expirada")
+	// ErrUnauthorized indica sessão ou credencial ausente, inválida, expirada ou revogada.
+	ErrUnauthorized = errors.New("sessão ou credencial inválida ou expirada")
+	// ErrForbidden indica acesso negado por canal incompatível, cross-tenant ou escopo insuficiente.
+	ErrForbidden = errors.New("acesso negado")
 	// ErrAuthUnavailable indica falha de comunicação ou indisponibilidade do serviço de autenticação.
 	ErrAuthUnavailable = errors.New("serviço de autenticação indisponível")
 )
@@ -39,4 +41,19 @@ type SessionInfo struct {
 // SessionValidator valida o cookie de sessão junto ao serviço de autenticação.
 type SessionValidator interface {
 	ValidateSession(ctx context.Context, sessionToken string, correlationID string) (*SessionInfo, error)
+}
+
+// APIKeyValidation representa o resultado da validação de uma API Key no serviço auth.
+type APIKeyValidation struct {
+	Valid           bool     `json:"valid"`
+	KeyID           string   `json:"key_id"`
+	WorkspaceID     string   `json:"workspace_id"`
+	CreatedByUserID string   `json:"created_by_user_id"`
+	Scopes          []string `json:"scopes"`
+	ReadOnly        bool     `json:"read_only"`
+}
+
+// APIKeyValidator valida uma API Key junto ao serviço de autenticação.
+type APIKeyValidator interface {
+	ValidateAPIKey(ctx context.Context, rawToken string, correlationID string) (*APIKeyValidation, error)
 }

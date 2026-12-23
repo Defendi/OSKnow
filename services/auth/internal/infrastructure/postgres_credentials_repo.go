@@ -178,10 +178,11 @@ func (r *PostgresCredentialsRepository) RevokeAPIKey(ctx context.Context, worksp
 // ValidateAPIKey valida uma API Key pelo hash SHA-256 e atualiza last_used_at.
 func (r *PostgresCredentialsRepository) ValidateAPIKey(ctx context.Context, secretHash string, now time.Time) (*domain.APIKeyValidation, error) {
 	var (
-		keyID       string
-		workspaceID string
-		rawScopes   []byte
-		readOnly    bool
+		keyID           string
+		workspaceID     string
+		createdByUserID string
+		rawScopes       []byte
+		readOnly        bool
 	)
 	err := r.pool.QueryRow(ctx, `
 		UPDATE api_keys
@@ -189,8 +190,8 @@ func (r *PostgresCredentialsRepository) ValidateAPIKey(ctx context.Context, secr
 		WHERE secret_hash = $1
 		  AND revoked_at IS NULL
 		  AND (expires_at IS NULL OR expires_at > $2)
-		RETURNING id::text, workspace_id::text, scopes, read_only
-	`, secretHash, now).Scan(&keyID, &workspaceID, &rawScopes, &readOnly)
+		RETURNING id::text, workspace_id::text, created_by_user_id::text, scopes, read_only
+	`, secretHash, now).Scan(&keyID, &workspaceID, &createdByUserID, &rawScopes, &readOnly)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -203,11 +204,12 @@ func (r *PostgresCredentialsRepository) ValidateAPIKey(ctx context.Context, secr
 		scopes = []string{}
 	}
 	return &domain.APIKeyValidation{
-		Valid:       true,
-		KeyID:       keyID,
-		WorkspaceID: workspaceID,
-		Scopes:      nonNilStrings(scopes),
-		ReadOnly:    readOnly,
+		Valid:           true,
+		KeyID:           keyID,
+		WorkspaceID:     workspaceID,
+		CreatedByUserID: createdByUserID,
+		Scopes:          nonNilStrings(scopes),
+		ReadOnly:        readOnly,
 	}, nil
 }
 

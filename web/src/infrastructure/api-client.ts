@@ -1,4 +1,8 @@
 import {
+  type APIKey,
+  type APIKeyCreated,
+  APIKeyCreatedSchema,
+  APIKeySchema,
   type Collection,
   CollectionSchema,
   type DocumentDiff,
@@ -15,6 +19,11 @@ import {
   ImportBatchSchema,
   type ImportJob,
   ImportJobSchema,
+  type MCPToken,
+  type MCPTokenCreated,
+  MCPTokenCreatedSchema,
+  MCPTokenSchema,
+  type MCPTokenScopes,
   type MoveDocumentsResult,
   MoveDocumentsResultSchema,
   type Notebook,
@@ -616,6 +625,110 @@ export class ApiClient {
           offset: params.offset ?? 0,
         }),
       },
+    );
+  }
+
+  public async listAPIKeys(workspaceId: string): Promise<APIKey[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys`,
+      z.object({
+        api_keys: z
+          .array(APIKeySchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.api_keys;
+  }
+
+  public async createAPIKey(
+    workspaceId: string,
+    payload: {
+      name: string;
+      scopes: string[];
+      read_only: boolean;
+      expires_at?: string | null;
+    },
+  ): Promise<APIKeyCreated> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys`,
+      APIKeyCreatedSchema,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: payload.name,
+          scopes: payload.scopes,
+          read_only: payload.read_only,
+          expires_at: payload.expires_at ?? null,
+        }),
+      },
+    );
+  }
+
+  public async rotateAPIKey(workspaceId: string, keyId: string): Promise<APIKeyCreated> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys/${encodeURIComponent(keyId)}/rotate`,
+      APIKeyCreatedSchema,
+      { method: 'POST' },
+    );
+  }
+
+  public revokeAPIKey(workspaceId: string, keyId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/api-keys/${encodeURIComponent(keyId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async listMCPTokens(workspaceId: string): Promise<MCPToken[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/mcp-tokens`,
+      z.object({
+        mcp_tokens: z
+          .array(MCPTokenSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.mcp_tokens;
+  }
+
+  public async createMCPToken(
+    workspaceId: string,
+    payload: {
+      name: string;
+      scopes: MCPTokenScopes;
+      read_only: boolean;
+      expires_at?: string | null;
+    },
+  ): Promise<MCPTokenCreated> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/mcp-tokens`,
+      MCPTokenCreatedSchema,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: payload.name,
+          scopes: payload.scopes,
+          read_only: payload.read_only,
+          expires_at: payload.expires_at ?? null,
+        }),
+      },
+    );
+  }
+
+  public async rotateMCPToken(workspaceId: string, tokenId: string): Promise<MCPTokenCreated> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/mcp-tokens/${encodeURIComponent(tokenId)}/rotate`,
+      MCPTokenCreatedSchema,
+      { method: 'POST' },
+    );
+  }
+
+  public revokeMCPToken(workspaceId: string, tokenId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/mcp-tokens/${encodeURIComponent(tokenId)}`,
+      { method: 'DELETE' },
     );
   }
 }
