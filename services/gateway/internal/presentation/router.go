@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,9 +24,11 @@ const (
 )
 
 type authIdentity struct {
-	userID     string
-	tenantID   string
-	authMethod string
+	userID           string
+	tenantID         string
+	authMethod       string
+	credentialKey    string
+	credentialPrefix string
 }
 
 // RouterConfig agrupa as dependências para inicialização do roteador HTTP do gateway.
@@ -38,6 +41,7 @@ type RouterConfig struct {
 	WebBackofficeURL string
 	SessionValidator domain.SessionValidator
 	APIKeyValidator  domain.APIKeyValidator
+	RateLimiter      domain.RateLimiter
 	AuditPublisher   audit.Publisher
 	Logger           *slog.Logger
 }
@@ -136,7 +140,11 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		}
 		coreProxy.ServeHTTP(w, r)
 	})
-	protectedAPI := writeGuard(requireAPIAuth(cfg.SessionValidator, apiKeyValidator, auditPub, logger, apiUpstream))
+	var apiHandler http.Handler = apiUpstream
+	if cfg.RateLimiter != nil {
+		apiHandler = rateLimitMiddleware(cfg.RateLimiter, auditPub, apiUpstream)
+	}
+	protectedAPI := writeGuard(requireAPIAuth(cfg.SessionValidator, apiKeyValidator, auditPub, logger, apiHandler))
 	mux.Handle("/api/", protectedAPI)
 	mux.Handle("/api", protectedAPI)
 
@@ -239,8 +247,9 @@ func requireSession(validator domain.SessionValidator, logger *slog.Logger, next
 		setAuditContext(r.Context(), info.User.ID, info.Workspace.ID)
 		ctx := context.WithValue(r.Context(), sessionInfoContextKey, info)
 		ctx = context.WithValue(ctx, authIdentityContextKey, &authIdentity{
-			userID:   info.User.ID,
-			tenantID: info.Workspace.ID,
+			userID:        info.User.ID,
+			tenantID:      info.Workspace.ID,
+			credentialKey: "user:" + info.User.ID,
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -353,13 +362,66 @@ func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator do
 			CorrelationID:    corrID,
 		})
 
+		credID := strings.TrimSpace(val.KeyID)
+		if credID == "" {
+			if len(rawAPIKey) > 16 {
+				credID = rawAPIKey[:16]
+			} else {
+				credID = rawAPIKey
+			}
+		}
+
 		setAuditContext(r.Context(), val.CreatedByUserID, val.WorkspaceID)
 		ctx := context.WithValue(r.Context(), authIdentityContextKey, &authIdentity{
-			userID:     val.CreatedByUserID,
-			tenantID:   val.WorkspaceID,
-			authMethod: "api_key",
+			userID:           val.CreatedByUserID,
+			tenantID:         val.WorkspaceID,
+			authMethod:       "api_key",
+			credentialKey:    "apikey:" + credID,
+			credentialPrefix: rawAPIKey,
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func rateLimitMiddleware(limiter domain.RateLimiter, auditPub audit.Publisher, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := r.Context().Value(authIdentityContextKey).(*authIdentity)
+		if !ok || id == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		decision := limiter.Check(id.tenantID, id.credentialKey)
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(decision.Limit))
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(decision.Remaining))
+
+		if !decision.Allowed {
+			retryAfter := decision.RetryAfterSeconds
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+
+			actorType := audit.ActorHuman
+			if id.authMethod == "api_key" {
+				actorType = audit.ActorSystem
+			}
+			auditPub.Publish(audit.AuditEvent{
+				WorkspaceID:      id.tenantID,
+				ActorType:        actorType,
+				ActorID:          id.userID,
+				CredentialPrefix: id.credentialPrefix,
+				ResourceType:     "rate_limit",
+				Action:           "rate_limit_exceeded",
+				Outcome:          audit.OutcomeDenied,
+				CorrelationID:    CorrelationIDFromContext(r.Context()),
+			})
+
+			writeJSONError(w, http.StatusTooManyRequests, "limite de requisições excedido; tente novamente em instantes")
+			return
+		}
+
+		next.ServeHTTP(w, r)
 	})
 }
 

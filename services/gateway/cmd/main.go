@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,6 +60,13 @@ func main() {
 		}
 	}
 
+	rateLimiter := infrastructure.NewTokenBucketLimiter(infrastructure.RateLimitConfig{
+		WorkspaceRPM:    parsePositiveIntEnv("RATE_LIMIT_WORKSPACE_RPM", infrastructure.DefaultWorkspaceRPM),
+		WorkspaceBurst:  parsePositiveIntEnv("RATE_LIMIT_WORKSPACE_BURST", infrastructure.DefaultWorkspaceBurst),
+		CredentialRPM:   parsePositiveIntEnv("RATE_LIMIT_CREDENTIAL_RPM", infrastructure.DefaultCredentialRPM),
+		CredentialBurst: parsePositiveIntEnv("RATE_LIMIT_CREDENTIAL_BURST", infrastructure.DefaultCredentialBurst),
+	})
+
 	router, err := presentation.NewRouter(presentation.RouterConfig{
 		HealthChecks: map[string]health.DependencyCheck{
 			"postgres": pgCheck,
@@ -70,6 +78,7 @@ func main() {
 		WebBackofficeURL: os.Getenv("WEB_BACKOFFICE_URL"),
 		SessionValidator: authClient,
 		APIKeyValidator:  authClient,
+		RateLimiter:      rateLimiter,
 		AuditPublisher:   auditPub,
 		Logger:           logger,
 	})
@@ -82,4 +91,16 @@ func main() {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+func parsePositiveIntEnv(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
 }

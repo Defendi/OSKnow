@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/osknow/osknow/services/gateway/internal/domain"
 	"github.com/osknow/osknow/services/gateway/internal/infrastructure"
+	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
 )
@@ -725,5 +727,158 @@ func TestGateway_RoutesWorkspaceCredentialsToAuthAndBlocksInternal(t *testing.T)
 	router.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusNotFound {
 		t.Fatalf("esperava 404 para /internal/* no gateway, obteve %d", rec3.Code)
+	}
+}
+
+type recordingAuditPublisher struct {
+	mu     sync.Mutex
+	events []audit.AuditEvent
+}
+
+func (p *recordingAuditPublisher) Publish(ev audit.AuditEvent) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, ev)
+}
+
+func (p *recordingAuditPublisher) Ping(context.Context) error { return nil }
+
+func (p *recordingAuditPublisher) Close() error { return nil }
+
+func (p *recordingAuditPublisher) snapshot() []audit.AuditEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]audit.AuditEvent, len(p.events))
+	copy(out, p.events)
+	return out
+}
+
+func TestGateway_RateLimit_IsolatedByWorkspaceAndAPIKey(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/api-keys/validate" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Token {
+		case "osk_live_wsA_k1":
+			_ = json.NewEncoder(w).Encode(domain.APIKeyValidation{
+				Valid: true, KeyID: "key-a1", WorkspaceID: "ws-a", CreatedByUserID: "usr-a1", Scopes: []string{"read"},
+			})
+		case "osk_live_wsA_k2":
+			_ = json.NewEncoder(w).Encode(domain.APIKeyValidation{
+				Valid: true, KeyID: "key-a2", WorkspaceID: "ws-a", CreatedByUserID: "usr-a2", Scopes: []string{"read"},
+			})
+		case "osk_live_wsB_k1":
+			_ = json.NewEncoder(w).Encode(domain.APIKeyValidation{
+				Valid: true, KeyID: "key-b1", WorkspaceID: "ws-b", CreatedByUserID: "usr-b1", Scopes: []string{"read"},
+			})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer coreSrv.Close()
+
+	auditPub := &recordingAuditPublisher{}
+	limiter := infrastructure.NewTokenBucketLimiter(infrastructure.RateLimitConfig{
+		WorkspaceRPM:    60,
+		WorkspaceBurst:  4,
+		CredentialRPM:   60,
+		CredentialBurst: 2,
+	})
+	client := infrastructure.NewAuthClient(authSrv.URL, time.Second)
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks:     map[string]health.DependencyCheck{"postgres": func(ctx context.Context) error { return nil }},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: client,
+		APIKeyValidator:  client,
+		RateLimiter:      limiter,
+		AuditPublisher:   auditPub,
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// Rajada na API Key A1 (burst 2): 2 passam com 200, 3a retorna 429 + Retry-After
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-a/collections", nil)
+		req.Header.Set("Authorization", "Bearer osk_live_wsA_k1")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("req %d deveria passar (200), obteve %d", i+1, rec.Code)
+		}
+		if rec.Header().Get("X-RateLimit-Limit") == "" || rec.Header().Get("X-RateLimit-Remaining") == "" {
+			t.Fatalf("headers X-RateLimit-* ausentes na resposta 200")
+		}
+	}
+
+	reqExcess := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-a/collections", nil)
+	reqExcess.Header.Set("Authorization", "Bearer osk_live_wsA_k1")
+	recExcess := httptest.NewRecorder()
+	router.ServeHTTP(recExcess, reqExcess)
+	if recExcess.Code != http.StatusTooManyRequests {
+		t.Fatalf("esperava 429 Too Many Requests para API Key A1 excedida, obteve %d", recExcess.Code)
+	}
+	if recExcess.Header().Get("Retry-After") == "" || recExcess.Header().Get("X-RateLimit-Remaining") != "0" {
+		t.Fatalf("headers de rate limit inválidos no 429: Retry-After=%q Remaining=%q",
+			recExcess.Header().Get("Retry-After"), recExcess.Header().Get("X-RateLimit-Remaining"))
+	}
+
+	// Em paralelo: API Key A2 (mesmo ws-a) e Workspace B (ws-b) operam normalmente
+	var wg sync.WaitGroup
+	errs := make(chan string, 4)
+	for _, tc := range []struct {
+		ws    string
+		token string
+	}{
+		{"ws-a", "osk_live_wsA_k2"},
+		{"ws-b", "osk_live_wsB_k1"},
+		{"ws-b", "osk_live_wsB_k1"},
+	} {
+		wg.Add(1)
+		go func(ws, token string) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/"+ws+"/collections", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				errs <- ws + "/" + token + " falhou com status " + rec.Result().Status
+			}
+		}(tc.ws, tc.token)
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+
+	// Verifica auditoria de rate_limit_exceeded
+	var foundRateLimitAudit bool
+	for _, ev := range auditPub.snapshot() {
+		if ev.Action == "rate_limit_exceeded" && ev.Outcome == audit.OutcomeDenied && ev.WorkspaceID == "ws-a" {
+			foundRateLimitAudit = true
+			break
+		}
+	}
+	if !foundRateLimitAudit {
+		t.Fatal("esperava evento de auditoria rate_limit_exceeded com outcome negado para ws-a")
 	}
 }

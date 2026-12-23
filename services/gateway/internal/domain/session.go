@@ -57,3 +57,17 @@ type APIKeyValidation struct {
 type APIKeyValidator interface {
 	ValidateAPIKey(ctx context.Context, rawToken string, correlationID string) (*APIKeyValidation, error)
 }
+
+// RateLimitDecision representa o resultado da verificação de rate limit por workspace e credencial.
+type RateLimitDecision struct {
+	Allowed           bool
+	Limit             int
+	Remaining         int
+	RetryAfterSeconds int
+	Scope             string
+}
+
+// RateLimiter aplica controle de taxa isolado por workspace e credencial/sessão.
+type RateLimiter interface {
+	Check(workspaceID, credentialKey string) RateLimitDecision
+}
