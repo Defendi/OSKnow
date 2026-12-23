@@ -61,6 +61,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 	}
 
 	authProxy := newReverseProxy(authTarget, false, logger)
+	authProtectedProxy := newReverseProxy(authTarget, true, logger)
 	coreProxy := newReverseProxy(coreTarget, true, logger)
 	var searchProxy http.Handler
 	if strings.TrimSpace(cfg.SearchServiceURL) != "" {
@@ -81,8 +82,17 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 	mux.Handle("/auth/", guardedAuthProxy)
 	mux.Handle("/auth", guardedAuthProxy)
 
+	// Bloqueia explicitamente rotas internas (/internal/*) de exposição pública via gateway.
+	mux.HandleFunc("/internal/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSONError(w, http.StatusNotFound, "rota não encontrada")
+	})
+
 	// Rotas protegidas da API (/api/*) com validação fail-closed de sessão e bloqueio de escritas sem banco.
 	apiUpstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isWorkspaceCredentialPath(r.URL.Path) {
+			authProtectedProxy.ServeHTTP(w, r)
+			return
+		}
 		if searchProxy != nil && isWorkspaceSearchPath(r.URL.Path) {
 			searchProxy.ServeHTTP(w, r)
 			return
@@ -126,6 +136,20 @@ func isWorkspaceSearchPath(path string) bool {
 	rest := strings.TrimPrefix(trimmed, prefix)
 	parts := strings.Split(rest, "/")
 	return len(parts) == 2 && parts[0] != "" && parts[1] == "search"
+}
+
+func isWorkspaceCredentialPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	const prefix = "/api/v1/workspaces/"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(trimmed, prefix)
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || parts[0] == "" {
+		return false
+	}
+	return parts[1] == "api-keys" || parts[1] == "mcp-tokens"
 }
 
 func isPublicBackofficePath(path string) bool {

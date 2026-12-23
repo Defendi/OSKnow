@@ -60,13 +60,17 @@ func main() {
 	cookieSecure := !strings.EqualFold(strings.TrimSpace(os.Getenv("COOKIE_SECURE")), "false")
 	authHandler := presentation.NewAuthHandler(authService, cookieSecure, logger)
 
+	credRepo := infrastructure.NewPostgresCredentialsRepository(pool)
+	credService := application.NewCredentialsService(credRepo, tokens)
+	credHandler := presentation.NewCredentialsHandler(credService, logger)
+
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
 			return pool.Ping(checkCtx)
 		},
 	}
 
-	router := presentation.NewRouter(checks, authHandler)
+	router := presentation.NewRouter(checks, authHandler, credHandler)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
 		logger.Error("server exited with error", "error", err)

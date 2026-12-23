@@ -489,3 +489,71 @@ func TestGateway_SearchProxy_ForwardsSearchWithInjectedIdentity(t *testing.T) {
 		t.Fatal("não esperava chamada ao core para rota de busca")
 	}
 }
+
+func TestGateway_RoutesWorkspaceCredentialsToAuthAndBlocksInternal(t *testing.T) {
+	var authCredCalled bool
+	var gotUserID string
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/me":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+				User:      domain.SessionUser{ID: "usr-cred-1", Email: "u@osknow.dev"},
+				Workspace: &domain.SessionWorkspace{ID: "ws-cred-1"},
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+		case "/api/v1/workspaces/ws-cred-1/api-keys", "/api/v1/workspaces/ws-cred-1/mcp-tokens":
+			authCredCalled = true
+			gotUserID = r.Header.Get(HeaderUserID)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/internal/api-keys/validate":
+			t.Fatal("rota /internal/* não deveria ser encaminhada pelo gateway")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("core não deveria receber requisição de credenciais (%s)", r.URL.Path)
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks:     map[string]health.DependencyCheck{"postgres": func(ctx context.Context) error { return nil }},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// 1. /api/v1/workspaces/{ws}/api-keys vai para auth com X-User-ID
+	req1 := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-cred-1/api-keys", nil)
+	req1.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "valid"})
+	rec1 := httptest.NewRecorder()
+	router.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || !authCredCalled || gotUserID != "usr-cred-1" {
+		t.Fatalf("roteamento api-keys falhou: code=%d called=%v user=%q", rec1.Code, authCredCalled, gotUserID)
+	}
+
+	// 2. /api/v1/workspaces/{ws}/mcp-tokens vai para auth
+	authCredCalled = false
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-cred-1/mcp-tokens", nil)
+	req2.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "valid"})
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || !authCredCalled {
+		t.Fatalf("roteamento mcp-tokens falhou: code=%d called=%v", rec2.Code, authCredCalled)
+	}
+
+	// 3. /internal/* é bloqueado publicamente (404)
+	req3 := httptest.NewRequest(http.MethodPost, "/internal/api-keys/validate", nil)
+	rec3 := httptest.NewRecorder()
+	router.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusNotFound {
+		t.Fatalf("esperava 404 para /internal/* no gateway, obteve %d", rec3.Code)
+	}
+}
