@@ -58,6 +58,7 @@ type CaptureService struct {
 	storage        storage.StorageAdapter
 	publisher      domain.JobPublisher
 	indexer        domain.IndexingPublisher
+	quotas         domain.QuotaChecker
 	maxImportBytes int64
 }
 
@@ -84,6 +85,12 @@ func NewCaptureService(
 // WithIndexer configura o publicador de eventos de indexação assíncrona.
 func (s *CaptureService) WithIndexer(indexer domain.IndexingPublisher) *CaptureService {
 	s.indexer = indexer
+	return s
+}
+
+// WithQuotaChecker configura o validador de quotas multi-tenant.
+func (s *CaptureService) WithQuotaChecker(quotas domain.QuotaChecker) *CaptureService {
+	s.quotas = quotas
 	return s
 }
 
@@ -117,6 +124,11 @@ func (s *CaptureService) SubmitClipperCapture(ctx context.Context, input Clipper
 	}
 	if !domain.HasWriteAccess(effectiveAccess) {
 		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária no caderno de destino", domain.ErrForbidden)
+	}
+	if s.quotas != nil {
+		if err := s.quotas.CheckWriteQuota(ctx, input.WorkspaceID, 1, int64(len(input.Content))); err != nil {
+			return nil, err
+		}
 	}
 
 	snapshotPayload, err := json.Marshal(map[string]any{
@@ -215,6 +227,7 @@ func (s *CaptureService) CreateBatchImport(ctx context.Context, input BatchImpor
 		shaHex      string
 	}
 	prepared := make([]preparedFile, 0, len(input.Files))
+	var totalBatchBytes int64
 
 	for _, f := range input.Files {
 		baseName := strings.TrimSpace(filepath.Base(f.Filename))
@@ -249,6 +262,7 @@ func (s *CaptureService) CreateBatchImport(ctx context.Context, input BatchImpor
 			ct = "application/octet-stream"
 		}
 		sum := sha256.Sum256(rawBytes)
+		totalBatchBytes += int64(len(rawBytes))
 		prepared = append(prepared, preparedFile{
 			filename:    baseName,
 			contentType: ct,
@@ -256,6 +270,12 @@ func (s *CaptureService) CreateBatchImport(ctx context.Context, input BatchImpor
 			data:        rawBytes,
 			shaHex:      hex.EncodeToString(sum[:]),
 		})
+	}
+
+	if s.quotas != nil {
+		if err := s.quotas.CheckWriteQuota(ctx, input.WorkspaceID, int64(len(prepared)), totalBatchBytes); err != nil {
+			return nil, err
+		}
 	}
 
 	jobParams := make([]domain.CreateImportJobParams, 0, len(prepared))

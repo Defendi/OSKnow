@@ -7,7 +7,7 @@
 
 ## 2. Quotas Multi-Tenant e Rate Limiting (`gateway`)
 
-- [ ] 2.1 Implementar contadores e validação de quotas de armazenamento/documentos por Workspace (alerta visual em `80%` no Backoffice e bloqueio de escrita em `100%` preservando leitura/exclusão), verificando cenários de lote a `95%` em testes de integração.
+- [x] 2.1 Implementar contadores e validação de quotas de armazenamento/documentos por Workspace (alerta visual em `80%` no Backoffice e bloqueio de escrita em `100%` preservando leitura/exclusão), verificando cenários de lote a `95%` em testes de integração.
 - [ ] 2.2 Implementar rate limiting isolado por Workspace e por `API Key`/`Token MCP` no `gateway` retornando `429` + `Retry-After`, verificando isolamento contra rajadas em testes de integração.
 
 ## 3. Observabilidade Consolidada (`management-api` e OTel)

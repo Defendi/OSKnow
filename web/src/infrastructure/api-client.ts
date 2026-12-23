@@ -36,6 +36,8 @@ import {
   type SessionResponse,
   SessionResponseSchema,
   type Workspace,
+  type WorkspaceQuota,
+  WorkspaceQuotaSchema,
   WorkspaceSchema,
 } from '@/domain/models';
 import { z } from 'zod';
@@ -729,6 +731,13 @@ export class ApiClient {
     return this.requestVoid(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/mcp-tokens/${encodeURIComponent(tokenId)}`,
       { method: 'DELETE' },
+    );
+  }
+
+  public async getWorkspaceQuota(workspaceId: string): Promise<WorkspaceQuota> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/quota`,
+      WorkspaceQuotaSchema,
     );
   }
 }

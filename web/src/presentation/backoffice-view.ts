@@ -12,6 +12,7 @@ import {
   type SearchMode,
   type User,
   type Workspace,
+  type WorkspaceQuota,
   canEditResource,
   isWorkspaceAdmin,
 } from '@/domain/models';
@@ -44,6 +45,7 @@ interface BackofficeState {
   inspectorCollapsed: boolean;
   workspaces: Workspace[];
   activeWorkspaceId: string;
+  quota: WorkspaceQuota | null;
   collections: Collection[];
   notebooks: Notebook[];
   activeCollectionId: string;
@@ -98,6 +100,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     inspectorCollapsed: savedCollapse.inspectorCollapsed,
     workspaces: [],
     activeWorkspaceId: options.initialWorkspace?.id ?? '',
+    quota: null,
     collections: [],
     notebooks: [],
     activeCollectionId: '',
@@ -185,12 +188,14 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     state.isCreatingDoc = false;
 
     try {
-      const [collections, notebooks] = await Promise.all([
+      const [collections, notebooks, quota] = await Promise.all([
         api.listCollections(workspaceId),
         api.listNotebooks(workspaceId),
+        api.getWorkspaceQuota(workspaceId).catch(() => null),
       ]);
       state.collections = collections;
       state.notebooks = notebooks;
+      state.quota = quota;
 
       if (collections.length > 0 && collections[0]) {
         state.activeCollectionId = collections[0].id;
@@ -590,6 +595,34 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     sidebar.appendChild(scroll);
 
+    if (state.quota) {
+      const q = state.quota;
+      const pct = Math.min(100, Math.round(Math.max(q.storage_percent, q.documents_percent)));
+      const meter = document.createElement('div');
+      meter.className = 'quota-meter';
+      meter.setAttribute('data-testid', 'sidebar-quota-meter');
+
+      const labelRow = document.createElement('div');
+      labelRow.style.display = 'flex';
+      labelRow.style.justifyContent = 'space-between';
+      const lbl = document.createElement('span');
+      lbl.textContent = `Uso do Workspace (${pct}%)`;
+      const docsInfo = document.createElement('span');
+      docsInfo.className = 'mono';
+      docsInfo.textContent = `${q.documents_count}/${q.documents_limit} docs`;
+      labelRow.append(lbl, docsInfo);
+
+      const track = document.createElement('div');
+      track.className = 'quota-bar-track';
+      const fill = document.createElement('div');
+      fill.className = `quota-bar-fill${q.blocked_100 ? ' danger' : q.alert_80 ? ' warning' : ''}`;
+      fill.style.width = `${pct}%`;
+      track.appendChild(fill);
+
+      meter.append(labelRow, track);
+      sidebar.appendChild(meter);
+    }
+
     const footer = document.createElement('div');
     footer.className = 'sidebar-footer';
     const userLabel = document.createElement('span');
@@ -706,6 +739,24 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     scroll.className = 'editorial-scroll';
     const containerEl = document.createElement('div');
     containerEl.className = 'editorial-container';
+
+    if (state.quota?.blocked_100) {
+      const blockedBanner = document.createElement('div');
+      blockedBanner.className = 'alert alert-danger';
+      blockedBanner.setAttribute('role', 'alert');
+      blockedBanner.setAttribute('data-testid', 'quota-blocked-banner');
+      blockedBanner.textContent =
+        'Limite de quota atingido (100%): novas escritas, criações e uploads estão bloqueados. Leitura, busca e exclusão de documentos continuam disponíveis para liberar espaço.';
+      containerEl.appendChild(blockedBanner);
+    } else if (state.quota?.alert_80) {
+      const warnBanner = document.createElement('div');
+      warnBanner.className = 'alert alert-warning';
+      warnBanner.setAttribute('role', 'status');
+      warnBanner.setAttribute('data-testid', 'quota-warning-banner');
+      warnBanner.textContent =
+        'Alerta preventivo de quota (80%): este Workspace está próximo do limite de armazenamento ou documentos.';
+      containerEl.appendChild(warnBanner);
+    }
 
     if (state.bannerError) {
       const alert = document.createElement('div');
@@ -826,11 +877,13 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       const actionsWrap = document.createElement('div');
       actionsWrap.style.display = 'flex';
       actionsWrap.style.gap = '0.5rem';
+      const quotaBlocked = state.quota?.blocked_100 === true;
 
       const importBtn = document.createElement('button');
       importBtn.type = 'button';
       importBtn.className = 'btn btn-secondary btn-sm';
       importBtn.setAttribute('data-testid', 'open-import-modal');
+      importBtn.disabled = quotaBlocked;
       importBtn.textContent = 'Importar Arquivos';
       importBtn.addEventListener('click', () => {
         void openImportModal();
@@ -839,6 +892,8 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       const newDocBtn = document.createElement('button');
       newDocBtn.type = 'button';
       newDocBtn.className = 'btn btn-primary btn-sm';
+      newDocBtn.setAttribute('data-testid', 'new-document-btn');
+      newDocBtn.disabled = quotaBlocked;
       newDocBtn.textContent = '+ Novo Documento';
       newDocBtn.addEventListener('click', () => {
         state.isCreatingDoc = true;

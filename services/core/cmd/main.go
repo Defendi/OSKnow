@@ -105,19 +105,35 @@ func main() {
 	docRepo := infrastructure.NewPostgresDocumentRepository(pool)
 	capRepo := infrastructure.NewPostgresCaptureRepository(pool)
 	libRepo := infrastructure.NewPostgresLibraryRepository(pool, docRepo)
+	qRepo := infrastructure.NewPostgresQuotaRepository(pool)
 	tokens := infrastructure.NewSecureTokenGenerator()
+
+	defaultStorageQuota := application.DefaultStorageLimitBytes
+	if rawQ := strings.TrimSpace(os.Getenv("DEFAULT_STORAGE_LIMIT_BYTES")); rawQ != "" {
+		if parsed, parseErr := strconv.ParseInt(rawQ, 10, 64); parseErr == nil && parsed > 0 {
+			defaultStorageQuota = parsed
+		}
+	}
+	defaultDocsQuota := application.DefaultDocumentsLimit
+	if rawD := strings.TrimSpace(os.Getenv("DEFAULT_DOCUMENTS_LIMIT")); rawD != "" {
+		if parsed, parseErr := strconv.ParseInt(rawD, 10, 64); parseErr == nil && parsed > 0 {
+			defaultDocsQuota = parsed
+		}
+	}
 
 	wsSvc := application.NewWorkspaceService(wsRepo, tokens)
 	kSvc := application.NewKnowledgeService(wsRepo, kRepo)
-	docSvc := application.NewDocumentService(kSvc, docRepo).WithIndexer(rabbitPub)
-	capSvc := application.NewCaptureService(kSvc, capRepo, storageAdapter, rabbitPub, maxImportBytes).WithIndexer(rabbitPub)
-	libSvc := application.NewLibraryService(kSvc, docRepo, libRepo, storageAdapter, rabbitPub)
+	qSvc := application.NewQuotaService(wsRepo, qRepo, defaultStorageQuota, defaultDocsQuota)
+	docSvc := application.NewDocumentService(kSvc, docRepo).WithIndexer(rabbitPub).WithQuotaChecker(qSvc)
+	capSvc := application.NewCaptureService(kSvc, capRepo, storageAdapter, rabbitPub, maxImportBytes).WithIndexer(rabbitPub).WithQuotaChecker(qSvc)
+	libSvc := application.NewLibraryService(kSvc, docRepo, libRepo, storageAdapter, rabbitPub).WithQuotaChecker(qSvc)
 
 	wsHandler := presentation.NewWorkspaceHandler(wsSvc, logger)
 	kHandler := presentation.NewKnowledgeHandler(kSvc, logger)
 	docHandler := presentation.NewDocumentHandler(docSvc, logger)
 	capHandler := presentation.NewCaptureHandler(capSvc, logger)
 	libHandler := presentation.NewLibraryHandler(libSvc, logger)
+	qHandler := presentation.NewQuotaHandler(qSvc, logger)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
@@ -134,6 +150,7 @@ func main() {
 		Document:       docHandler,
 		Capture:        capHandler,
 		Library:        libHandler,
+		Quota:          qHandler,
 		AuditPublisher: auditPub,
 	}, logger)
 

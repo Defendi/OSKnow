@@ -18,6 +18,13 @@ type LibraryService struct {
 	libRepo domain.LibraryRepository
 	storage storage.StorageAdapter
 	indexer domain.IndexingPublisher
+	quotas  domain.QuotaChecker
+}
+
+// WithQuotaChecker configura o validador de quotas multi-tenant.
+func (s *LibraryService) WithQuotaChecker(quotas domain.QuotaChecker) *LibraryService {
+	s.quotas = quotas
+	return s
 }
 
 // NewLibraryService instancia o serviço avançado da OSKnow Library.
@@ -183,6 +190,15 @@ func (s *LibraryService) RestoreDocumentVersion(
 	}
 	if !domain.HasWriteAccess(access) {
 		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária para restaurar versão", domain.ErrForbidden)
+	}
+	if s.quotas != nil {
+		targetVer, err := s.docRepo.GetDocumentVersion(ctx, workspaceID, documentID, targetVersion)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.quotas.CheckWriteQuota(ctx, workspaceID, 0, int64(len(targetVer.Content))); err != nil {
+			return nil, err
+		}
 	}
 
 	restored, err := s.libRepo.RestoreDocumentVersion(ctx, workspaceID, documentID, targetVersion, userID)

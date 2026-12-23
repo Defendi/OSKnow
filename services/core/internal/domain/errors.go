@@ -12,4 +12,5 @@ var (
 	ErrInvalidToken      = errors.New("token de convite inválido")
 	ErrInvitationExpired = errors.New("convite expirado")
 	ErrPayloadTooLarge   = errors.New("arquivo excede o tamanho máximo permitido")
+	ErrQuotaExceeded     = errors.New("quota do workspace excedida")
 )

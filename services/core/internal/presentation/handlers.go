@@ -223,6 +223,11 @@ func handleDomainError(w http.ResponseWriter, r *http.Request, logger *slog.Logg
 	switch {
 	case errors.Is(err, domain.ErrUnauthorized):
 		writeError(w, http.StatusUnauthorized, err.Error())
+	case errors.Is(err, domain.ErrQuotaExceeded):
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": err.Error(),
+			"code":  "quota_exceeded",
+		})
 	case errors.Is(err, domain.ErrForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrNotFound):

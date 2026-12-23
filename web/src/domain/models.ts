@@ -299,3 +299,16 @@ export const MCPTokenCreatedSchema = z.object({
   secret: z.string(),
 });
 export type MCPTokenCreated = z.infer<typeof MCPTokenCreatedSchema>;
+
+export const WorkspaceQuotaSchema = z.object({
+  workspace_id: z.string(),
+  storage_used_bytes: z.number(),
+  storage_limit_bytes: z.number(),
+  documents_count: z.number().int(),
+  documents_limit: z.number().int(),
+  storage_percent: z.number(),
+  documents_percent: z.number(),
+  alert_80: z.boolean(),
+  blocked_100: z.boolean(),
+});
+export type WorkspaceQuota = z.infer<typeof WorkspaceQuotaSchema>;

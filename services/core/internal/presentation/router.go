@@ -16,6 +16,7 @@ type RouterHandlers struct {
 	Document       *DocumentHandler
 	Capture        *CaptureHandler
 	Library        *LibraryHandler
+	Quota          *QuotaHandler
 	AuditPublisher audit.Publisher
 }
 
@@ -24,7 +25,7 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
 
-	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil || handlers.Library != nil {
+	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil || handlers.Library != nil || handlers.Quota != nil {
 		apiMux := http.NewServeMux()
 		if handlers.Workspace != nil {
 			apiMux.HandleFunc("GET /api/v1/workspaces", handlers.Workspace.ListWorkspaces)
@@ -83,6 +84,10 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/relations", handlers.Library.CreateRelation)
 			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/relations/{relationID}", handlers.Library.DeleteRelation)
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/original", handlers.Library.DownloadOriginal)
+		}
+		if handlers.Quota != nil {
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/quota", handlers.Quota.GetQuota)
+			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/quota", handlers.Quota.UpdateQuota)
 		}
 
 		writeGuard := health.WriteGuard(checks["postgres"])

@@ -47,6 +47,7 @@ type DocumentService struct {
 	access  NotebookAccessResolver
 	docRepo domain.DocumentRepository
 	indexer domain.IndexingPublisher
+	quotas  domain.QuotaChecker
 }
 
 // NewDocumentService instancia o serviço de documentos.
@@ -60,6 +61,12 @@ func NewDocumentService(access NotebookAccessResolver, docRepo domain.DocumentRe
 // WithIndexer configura o publicador de eventos de indexação assíncrona.
 func (s *DocumentService) WithIndexer(indexer domain.IndexingPublisher) *DocumentService {
 	s.indexer = indexer
+	return s
+}
+
+// WithQuotaChecker configura o validador de quotas multi-tenant.
+func (s *DocumentService) WithQuotaChecker(quotas domain.QuotaChecker) *DocumentService {
+	s.quotas = quotas
 	return s
 }
 
@@ -130,6 +137,11 @@ func (s *DocumentService) CreateDocument(ctx context.Context, input CreateDocume
 	if !domain.HasWriteAccess(effectiveAccess) {
 		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária para criar documentos neste caderno", domain.ErrForbidden)
 	}
+	if s.quotas != nil {
+		if err := s.quotas.CheckWriteQuota(ctx, input.WorkspaceID, 1, int64(len(input.Content))); err != nil {
+			return nil, err
+		}
+	}
 
 	contentFormat := strings.TrimSpace(input.ContentFormat)
 	if contentFormat == "" {
@@ -187,6 +199,11 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, input UpdateDocume
 	}
 	if !domain.HasWriteAccess(effectiveAccess) {
 		return nil, fmt.Errorf("%w: permissão Leitura e Edição necessária para editar este documento", domain.ErrForbidden)
+	}
+	if s.quotas != nil {
+		if err := s.quotas.CheckWriteQuota(ctx, input.WorkspaceID, 0, int64(len(input.Content))); err != nil {
+			return nil, err
+		}
 	}
 
 	contentFormat := strings.TrimSpace(input.ContentFormat)
