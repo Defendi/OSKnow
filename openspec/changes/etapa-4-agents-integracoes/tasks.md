@@ -10,4 +10,4 @@
 
 - [x] 2.1 Estruturar container Docker `mcp-server` com `FastMCP` e cliente interno autenticado para `core` e `search-service`, validando rejeição de `API Key` no canal MCP com `pytest`.
 - [x] 2.2 Implementar as 6 ferramentas MCP (`list_collections`, `search_knowledge`, `search_by_collection`, `get_document`, `get_document_content`, `get_related_documents`) com paginação, proveniência (`document_id`, `version`, `origin`), omissão de relacionados fora de escopo e bloqueio de escrita em tokens `somente leitura`, verificando com `pytest`.
-- [ ] 2.3 Executar validação ponta a ponta em runtime Docker com cliente MCP compatível exercitando as 6 ferramentas, revogação imediata após remoção de permissão de usuário e latência `p95 <= 1,5s`.
+- [x] 2.3 Executar validação ponta a ponta em runtime Docker com cliente MCP compatível exercitando as 6 ferramentas, revogação imediata após remoção de permissão de usuário e latência `p95 <= 1,5s`.
