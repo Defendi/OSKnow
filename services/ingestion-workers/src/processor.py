@@ -6,9 +6,11 @@ import logging
 import re
 from pathlib import Path
 
+from src.indexing.embeddings import EmbeddingTransientError
+from src.indexing.service import IndexingService
 from src.models import ExtractedDocument, IngestionJobMessage, PermanentParseError
 from src.parsers import parse_document
-from src.repository import ImportJobRepository
+from src.repository import ImportJobRepository, sanitize_error_message
 
 logger = logging.getLogger(__name__)
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_-]+")
@@ -29,9 +31,15 @@ def _resolve_within(root: Path, relative_path: str) -> Path:
 class DocumentIngestionProcessor:
     """Orquestra leitura segura da Library, parsing por formato e persistência."""
 
-    def __init__(self, storage_root: str, repository: ImportJobRepository) -> None:
+    def __init__(
+        self,
+        storage_root: str,
+        repository: ImportJobRepository,
+        indexing_service: IndexingService | None = None,
+    ) -> None:
         self._storage_root = Path(storage_root).resolve()
         self._repository = repository
+        self._indexing_service = indexing_service
 
     def process(self, message: IngestionJobMessage) -> None:
         """Processa um job de importação preservando o original e gravando em processed/."""
@@ -59,6 +67,26 @@ class DocumentIngestionProcessor:
                 "document_ids": doc_ids,
             },
         )
+
+        if self._indexing_service is not None:
+            for doc_id, doc in zip(doc_ids, extracted_docs, strict=False):
+                try:
+                    self._indexing_service.index_document(
+                        workspace_id=message.workspace_id,
+                        document_id=doc_id,
+                        version_number=None,
+                        title=doc.title,
+                        content=doc.content,
+                    )
+                except EmbeddingTransientError as exc:
+                    logger.warning(
+                        "post_ingestion_indexing_deferred",
+                        extra={
+                            "job_id": message.job_id,
+                            "document_id": doc_id,
+                            "error": sanitize_error_message(str(exc)),
+                        },
+                    )
 
     @staticmethod
     def _write_processed_artifacts(

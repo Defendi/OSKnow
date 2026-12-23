@@ -62,6 +62,21 @@ class IngestionJobMessage(BaseModel):
     correlation_id: str = Field(default="")
 
 
+class IndexingJobMessage(BaseModel):
+    """Contrato JSON do evento publicado na fila osknow.indexing.jobs."""
+
+    model_config = {"frozen": True}
+
+    document_id: str = Field(min_length=1)
+    workspace_id: str = Field(min_length=1)
+    notebook_id: str = Field(default="")
+    version_id: str | None = None
+    version_number: int = Field(ge=1)
+    title: str = Field(default="")
+    content: str = Field(default="")
+    correlation_id: str = Field(default="")
+
+
 class JobProcessor(Protocol):
     """Interface plugável para processadores/parsers de jobs de ingestão."""
 

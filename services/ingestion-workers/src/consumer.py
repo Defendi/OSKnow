@@ -14,13 +14,14 @@ from pika.exceptions import AMQPError
 from pika.spec import Basic, BasicProperties
 
 from src.config import Settings
+from src.indexing.worker import IndexingWorker
 from src.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
 
 
 def declare_ingestion_topology(channel: BlockingChannel, settings: Settings) -> None:
-    """Declara DLX, DLQ e fila principal alinhadas ao serviço core."""
+    """Declara DLX, DLQs e filas principais (ingestão e indexação) alinhadas ao core."""
     channel.exchange_declare(
         exchange=settings.ingestion_dlx_name,
         exchange_type="direct",
@@ -38,6 +39,21 @@ def declare_ingestion_topology(channel: BlockingChannel, settings: Settings) -> 
         arguments={
             "x-dead-letter-exchange": settings.ingestion_dlx_name,
             "x-dead-letter-routing-key": settings.ingestion_queue_name,
+        },
+    )
+
+    channel.queue_declare(queue=settings.indexing_dlq_name, durable=True)
+    channel.queue_bind(
+        queue=settings.indexing_dlq_name,
+        exchange=settings.ingestion_dlx_name,
+        routing_key=settings.indexing_queue_name,
+    )
+    channel.queue_declare(
+        queue=settings.indexing_queue_name,
+        durable=True,
+        arguments={
+            "x-dead-letter-exchange": settings.ingestion_dlx_name,
+            "x-dead-letter-routing-key": settings.indexing_queue_name,
         },
     )
 
@@ -61,9 +77,15 @@ def check_rabbitmq_connection(rabbitmq_url: str) -> bool:
 class RabbitMQConsumer:
     """Gerencia o loop de consumo RabbitMQ em thread dedicada."""
 
-    def __init__(self, settings: Settings, worker: IngestionWorker) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        worker: IngestionWorker | IndexingWorker,
+        queue_name: str | None = None,
+    ) -> None:
         self._settings = settings
         self._worker = worker
+        self._queue_name = queue_name or settings.ingestion_queue_name
         self._stop_event = threading.Event()
         self._connection: pika.BlockingConnection | None = None
         self._channel: BlockingChannel | None = None
@@ -125,24 +147,34 @@ class RabbitMQConsumer:
         ) -> None:
             header_corr_id = getattr(properties, "correlation_id", "") or ""
             delivery_tag = method.delivery_tag or 0
-            self._worker.handle_delivery(
-                channel=ch,
-                delivery_tag=delivery_tag,
-                body=body,
-                header_correlation_id=header_corr_id,
-            )
+            if isinstance(self._worker, IndexingWorker):
+                raw_headers = getattr(properties, "headers", None)
+                headers = raw_headers if isinstance(raw_headers, dict) else None
+                self._worker.handle_delivery(
+                    channel=ch,
+                    delivery_tag=delivery_tag,
+                    body=body,
+                    header_correlation_id=header_corr_id,
+                    headers=headers,
+                )
+            else:
+                self._worker.handle_delivery(
+                    channel=ch,
+                    delivery_tag=delivery_tag,
+                    body=body,
+                    header_correlation_id=header_corr_id,
+                )
 
         channel.basic_consume(
-            queue=self._settings.ingestion_queue_name,
+            queue=self._queue_name,
             on_message_callback=_on_message,
             auto_ack=False,
         )
         logger.info(
             "rabbitmq_consumer_started",
             extra={
-                "queue": self._settings.ingestion_queue_name,
+                "queue": self._queue_name,
                 "dlx": self._settings.ingestion_dlx_name,
-                "dlq": self._settings.ingestion_dlq_name,
                 "prefetch_count": self._settings.prefetch_count,
             },
         )

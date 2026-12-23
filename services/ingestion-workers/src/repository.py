@@ -57,6 +57,31 @@ class ImportJobRepository(Protocol):
         """Persiste documentos, versões e tags extraídos dentro do workspace do job."""
         ...
 
+    def get_document_version_for_indexing(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_number: int | None = None,
+        version_id: str | None = None,
+    ) -> tuple[str, int, str, str] | None:
+        """Retorna (version_id, version_number, title, content) da versão, ou None."""
+        ...
+
+    def save_document_index(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_id: str,
+        version_number: int,
+        title: str,
+        content: str,
+        model_id: str,
+        dimensions: int,
+        chunks_with_vectors: list[tuple[int, str, list[float]]],
+    ) -> None:
+        """Atualiza search_vector e substitui chunks/vetores da versão em transação."""
+        ...
+
     def ping(self) -> bool:
         """Verifica conectividade com o banco de dados."""
         ...
@@ -273,6 +298,115 @@ class PostgresImportJobRepository:
                 )
 
         return doc_ids
+
+    def get_document_version_for_indexing(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_number: int | None = None,
+        version_id: str | None = None,
+    ) -> tuple[str, int, str, str] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            if version_id:
+                cur.execute(
+                    """
+                    SELECT dv.id, dv.version_number, dv.title, dv.content
+                    FROM document_versions dv
+                    JOIN documents d ON d.id = dv.document_id AND d.workspace_id = dv.workspace_id
+                    WHERE dv.id = %s
+                      AND dv.workspace_id = %s
+                      AND dv.document_id = %s
+                      AND d.deleted_at IS NULL
+                    """,
+                    (version_id, workspace_id, document_id),
+                )
+            elif version_number is not None:
+                cur.execute(
+                    """
+                    SELECT dv.id, dv.version_number, dv.title, dv.content
+                    FROM document_versions dv
+                    JOIN documents d ON d.id = dv.document_id AND d.workspace_id = dv.workspace_id
+                    WHERE dv.workspace_id = %s
+                      AND dv.document_id = %s
+                      AND dv.version_number = %s
+                      AND d.deleted_at IS NULL
+                    """,
+                    (workspace_id, document_id, version_number),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT dv.id, dv.version_number, dv.title, dv.content
+                    FROM document_versions dv
+                    JOIN documents d
+                      ON d.id = dv.document_id
+                     AND d.workspace_id = dv.workspace_id
+                     AND dv.version_number = d.current_version
+                    WHERE dv.workspace_id = %s
+                      AND dv.document_id = %s
+                      AND d.deleted_at IS NULL
+                    """,
+                    (workspace_id, document_id),
+                )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return str(row[0]), int(row[1]), str(row[2]), str(row[3])
+
+    def save_document_index(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_id: str,
+        version_number: int,
+        title: str,
+        content: str,
+        model_id: str,
+        dimensions: int,
+        chunks_with_vectors: list[tuple[int, str, list[float]]],
+    ) -> None:
+        with self._connect() as conn, conn.transaction(), conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE documents
+                SET search_vector = to_tsvector(
+                        'portuguese',
+                        coalesce(%s, '') || ' ' || coalesce(%s, '')
+                    ),
+                    updated_at = now()
+                WHERE id = %s AND workspace_id = %s
+                """,
+                (title, content, document_id, workspace_id),
+            )
+            cur.execute(
+                """
+                DELETE FROM document_chunks
+                WHERE workspace_id = %s AND document_id = %s
+                """,
+                (workspace_id, document_id),
+            )
+            for chunk_index, chunk_content, vector in chunks_with_vectors:
+                vector_literal = "[" + ",".join(f"{val:.8f}" for val in vector) + "]"
+                cur.execute(
+                    """
+                    INSERT INTO document_chunks (
+                        workspace_id, document_id, version_id, version_number,
+                        model_id, dimensions, chunk_index, content, embedding
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                    """,
+                    (
+                        workspace_id,
+                        document_id,
+                        version_id,
+                        version_number,
+                        model_id,
+                        dimensions,
+                        chunk_index,
+                        chunk_content,
+                        vector_literal,
+                    ),
+                )
 
     def ping(self) -> bool:
         try:

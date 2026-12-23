@@ -24,6 +24,29 @@ class _StubRepo:
     def mark_job_failed(self, job_id: str, batch_id: str, error_message: str) -> None:
         pass
 
+    def get_document_version_for_indexing(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_number: int | None = None,
+        version_id: str | None = None,
+    ) -> tuple[str, int, str, str] | None:
+        return None
+
+    def save_document_index(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_id: str,
+        version_number: int,
+        title: str,
+        content: str,
+        model_id: str,
+        dimensions: int,
+        chunks_with_vectors: list[tuple[int, str, list[float]]],
+    ) -> None:
+        pass
+
     def ping(self) -> bool:
         return self._healthy
 

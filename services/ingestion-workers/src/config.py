@@ -19,6 +19,16 @@ class Settings(BaseModel):
     storage_root: str = Field(min_length=1)
     ingestion_dlx_name: str = Field(default="osknow.ingestion.dlx", min_length=1)
     ingestion_dlq_name: str = Field(default="osknow.ingestion.dlq", min_length=1)
+    indexing_queue_name: str = Field(default="osknow.indexing.jobs", min_length=1)
+    indexing_dlq_name: str = Field(default="osknow.indexing.dlq", min_length=1)
+    embedding_provider: str = Field(default="deterministic", min_length=1)
+    embedding_model_id: str = Field(default="osknow-hash-v1", min_length=1)
+    embedding_dimensions: int = Field(default=384, ge=1)
+    embedding_api_url: str = Field(default="")
+    embedding_api_key: str = Field(default="")
+    embedding_timeout_seconds: float = Field(default=15.0, gt=0.0)
+    chunk_size_chars: int = Field(default=1000, ge=100)
+    chunk_overlap_chars: int = Field(default=150, ge=0)
     max_job_retries: int = Field(default=3, ge=1)
     prefetch_count: int = Field(default=1, ge=1)
     health_port: int = Field(default=8084, ge=1, le=65535)
@@ -31,6 +41,10 @@ class Settings(BaseModel):
         "storage_root",
         "ingestion_dlx_name",
         "ingestion_dlq_name",
+        "indexing_queue_name",
+        "indexing_dlq_name",
+        "embedding_provider",
+        "embedding_model_id",
     )
     @classmethod
     def _must_not_be_blank(cls, value: str) -> str:
@@ -59,6 +73,23 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         or "osknow.ingestion.dlx",
         ingestion_dlq_name=source.get("INGESTION_DLQ_NAME", "osknow.ingestion.dlq").strip()
         or "osknow.ingestion.dlq",
+        indexing_queue_name=source.get("INDEXING_QUEUE_NAME", "osknow.indexing.jobs").strip()
+        or "osknow.indexing.jobs",
+        indexing_dlq_name=source.get("INDEXING_DLQ_NAME", "osknow.indexing.dlq").strip()
+        or "osknow.indexing.dlq",
+        embedding_provider=(
+            source.get("OSKNOW_EMBEDDING_PROVIDER", "deterministic").strip().lower()
+            or "deterministic"
+        ),
+        embedding_model_id=(
+            source.get("OSKNOW_EMBEDDING_MODEL_ID", "osknow-hash-v1").strip() or "osknow-hash-v1"
+        ),
+        embedding_dimensions=int(source.get("OSKNOW_EMBEDDING_DIMENSIONS", "384")),
+        embedding_api_url=source.get("OSKNOW_EMBEDDING_API_URL", "").strip(),
+        embedding_api_key=source.get("OSKNOW_EMBEDDING_API_KEY", "").strip(),
+        embedding_timeout_seconds=float(source.get("OSKNOW_EMBEDDING_TIMEOUT_SECONDS", "15.0")),
+        chunk_size_chars=int(source.get("OSKNOW_CHUNK_SIZE_CHARS", "1000")),
+        chunk_overlap_chars=int(source.get("OSKNOW_CHUNK_OVERLAP_CHARS", "150")),
         max_job_retries=int(source.get("MAX_JOB_RETRIES", "3")),
         prefetch_count=int(source.get("PREFETCH_COUNT", "1")),
         health_port=int(source.get("HEALTH_PORT", "8084")),

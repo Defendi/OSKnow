@@ -35,6 +35,29 @@ class _CapturingRepo:
         self.persisted.append((message, documents))
         return [f"doc-{i}" for i in range(1, len(documents) + 1)]
 
+    def get_document_version_for_indexing(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_number: int | None = None,
+        version_id: str | None = None,
+    ) -> tuple[str, int, str, str] | None:
+        return None
+
+    def save_document_index(
+        self,
+        workspace_id: str,
+        document_id: str,
+        version_id: str,
+        version_number: int,
+        title: str,
+        content: str,
+        model_id: str,
+        dimensions: int,
+        chunks_with_vectors: list[tuple[int, str, list[float]]],
+    ) -> None:
+        pass
+
     def ping(self) -> bool:
         return True
 

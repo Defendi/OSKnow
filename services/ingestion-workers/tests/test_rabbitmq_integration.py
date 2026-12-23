@@ -27,6 +27,8 @@ def test_rabbitmq_topology_routes_nacked_message_to_dlq() -> None:
     queue_name = f"osknow.ingestion.jobs.test.{suffix}"
     dlx_name = f"osknow.ingestion.dlx.test.{suffix}"
     dlq_name = f"osknow.ingestion.dlq.test.{suffix}"
+    idx_queue_name = f"osknow.indexing.jobs.test.{suffix}"
+    idx_dlq_name = f"osknow.indexing.dlq.test.{suffix}"
 
     settings = Settings(
         database_url="postgres://osknow:pass@localhost:5433/osknow?sslmode=disable",
@@ -35,6 +37,8 @@ def test_rabbitmq_topology_routes_nacked_message_to_dlq() -> None:
         storage_root="/var/lib/osknow/library",
         ingestion_dlx_name=dlx_name,
         ingestion_dlq_name=dlq_name,
+        indexing_queue_name=idx_queue_name,
+        indexing_dlq_name=idx_dlq_name,
     )
 
     conn = pika.BlockingConnection(pika.URLParameters(RABBITMQ_TEST_URL))
@@ -68,5 +72,7 @@ def test_rabbitmq_topology_routes_nacked_message_to_dlq() -> None:
     finally:
         ch.queue_delete(queue=queue_name)
         ch.queue_delete(queue=dlq_name)
+        ch.queue_delete(queue=idx_queue_name)
+        ch.queue_delete(queue=idx_dlq_name)
         ch.exchange_delete(exchange=dlx_name)
         conn.close()
