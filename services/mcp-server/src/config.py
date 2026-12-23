@@ -19,6 +19,8 @@ class Settings(BaseModel):
     port: int = Field(default=8086, ge=1, le=65535)
     log_level: str = Field(default="INFO")
     http_timeout_seconds: float = Field(default=10.0, gt=0.0)
+    rabbitmq_url: str = Field(default="")
+    audit_queue_name: str = Field(default="osknow.audit.events", min_length=1)
 
     @field_validator("auth_service_url", "core_service_url", "search_service_url")
     @classmethod
@@ -46,4 +48,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         port=int(source.get("PORT", "8086")),
         log_level=source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         http_timeout_seconds=float(source.get("HTTP_TIMEOUT_SECONDS", "10.0")),
+        rabbitmq_url=source.get("RABBITMQ_URL", "").strip(),
+        audit_queue_name=source.get("AUDIT_QUEUE_NAME", "osknow.audit.events").strip()
+        or "osknow.audit.events",
     )

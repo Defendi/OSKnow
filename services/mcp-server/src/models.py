@@ -29,6 +29,7 @@ class MCPTokenContext(BaseModel):
     read_only: bool = True
     declared_scopes: MCPTokenScopes = Field(default_factory=MCPTokenScopes)
     effective_scopes: MCPTokenScopes = Field(default_factory=MCPTokenScopes)
+    credential_prefix: str = Field(default="")
     correlation_id: str = Field(default="")
 
 

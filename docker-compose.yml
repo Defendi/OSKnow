@@ -90,10 +90,13 @@ services:
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI}
       SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
     ports:
       - "${AUTH_PORT:-8081}:8081"
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${AUTH_PORT:-8081}/health >/dev/null || exit 1"]
@@ -118,18 +121,24 @@ services:
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
       CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
       SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:-http://search-service:8085}
+      AUDIT_SERVICE_URL: ${AUDIT_SERVICE_URL:-http://audit-service:8087}
       WEB_BACKOFFICE_URL: ${WEB_BACKOFFICE_URL:-http://web-backoffice:80}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
       SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
       auth:
         condition: service_healthy
       core:
         condition: service_healthy
       search-service:
+        condition: service_healthy
+      audit-service:
         condition: service_healthy
       web-backoffice:
         condition: service_started
@@ -284,6 +293,36 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+    networks:
+      - osknow-net
+    restart: unless-stopped
+
+  audit-service:
+    build:
+      context: .
+      dockerfile: services/audit-service/Dockerfile
+    container_name: osknow-audit-service
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: ${AUDIT_PORT:-8087}
+      DATABASE_URL: ${DATABASE_URL:-postgres://osknow:osknow_dev_password@postgres:5432/osknow?sslmode=disable}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
+      AUDIT_QUEUE_NAME: ${AUDIT_QUEUE_NAME:-osknow.audit.events}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+    ports:
+      - "${AUDIT_PORT:-8087}:8087"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${AUDIT_PORT:-8087}/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
     networks:
       - osknow-net
     restart: unless-stopped

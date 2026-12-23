@@ -5,16 +5,18 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/health"
 )
 
 // RouterHandlers agrupa os handlers de domínio registrados no roteador do core.
 type RouterHandlers struct {
-	Workspace *WorkspaceHandler
-	Knowledge *KnowledgeHandler
-	Document  *DocumentHandler
-	Capture   *CaptureHandler
-	Library   *LibraryHandler
+	Workspace      *WorkspaceHandler
+	Knowledge      *KnowledgeHandler
+	Document       *DocumentHandler
+	Capture        *CaptureHandler
+	Library        *LibraryHandler
+	AuditPublisher audit.Publisher
 }
 
 // NewRouter configura as rotas HTTP do serviço core.
@@ -84,7 +86,7 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 		}
 
 		writeGuard := health.WriteGuard(checks["postgres"])
-		rootMux.Handle("/api/", writeGuard(RequireUserContext(logger, apiMux)))
+		rootMux.Handle("/api/", writeGuard(AuditMiddleware(handlers.AuditPublisher, RequireUserContext(logger, apiMux))))
 	}
 
 	return rootMux

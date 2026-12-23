@@ -12,6 +12,7 @@ import (
 	"github.com/osknow/osknow/services/auth/internal/application"
 	"github.com/osknow/osknow/services/auth/internal/infrastructure"
 	"github.com/osknow/osknow/services/auth/internal/presentation"
+	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
 	"github.com/osknow/osknow/services/shared/httpx"
@@ -57,12 +58,23 @@ func main() {
 	})
 	authService := application.NewAuthService(repo, hasher, tokens).WithOAuth(googleProvider, cfg.Require("SESSION_SECRET"))
 
+	var auditPub audit.Publisher = audit.NoopPublisher{}
+	if rabbitURL := strings.TrimSpace(os.Getenv("RABBITMQ_URL")); rabbitURL != "" {
+		pub, pubErr := audit.NewAsyncRabbitPublisher(rabbitURL, audit.DefaultQueueName, logger)
+		if pubErr != nil {
+			logger.Warn("audit publisher disabled", "error", pubErr)
+		} else {
+			auditPub = pub
+			defer func() { _ = pub.Close() }()
+		}
+	}
+
 	cookieSecure := !strings.EqualFold(strings.TrimSpace(os.Getenv("COOKIE_SECURE")), "false")
-	authHandler := presentation.NewAuthHandler(authService, cookieSecure, logger)
+	authHandler := presentation.NewAuthHandler(authService, cookieSecure, logger).WithAuditPublisher(auditPub)
 
 	credRepo := infrastructure.NewPostgresCredentialsRepository(pool)
 	credService := application.NewCredentialsService(credRepo, tokens)
-	credHandler := presentation.NewCredentialsHandler(credService, logger)
+	credHandler := presentation.NewCredentialsHandler(credService, logger).WithAuditPublisher(auditPub)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {

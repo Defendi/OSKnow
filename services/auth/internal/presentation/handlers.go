@@ -15,6 +15,7 @@ import (
 
 	"github.com/osknow/osknow/services/auth/internal/application"
 	"github.com/osknow/osknow/services/auth/internal/domain"
+	"github.com/osknow/osknow/services/shared/audit"
 )
 
 const (
@@ -38,6 +39,7 @@ type AuthHandler struct {
 	service      AuthUseCases
 	cookieSecure bool
 	logger       *slog.Logger
+	auditPub     audit.Publisher
 }
 
 // NewAuthHandler instancia o handler HTTP de autenticação.
@@ -49,7 +51,16 @@ func NewAuthHandler(service AuthUseCases, cookieSecure bool, logger *slog.Logger
 		service:      service,
 		cookieSecure: cookieSecure,
 		logger:       logger,
+		auditPub:     audit.NoopPublisher{},
 	}
+}
+
+// WithAuditPublisher configura o publicador assíncrono de eventos de auditoria.
+func (h *AuthHandler) WithAuditPublisher(pub audit.Publisher) *AuthHandler {
+	if pub != nil {
+		h.auditPub = pub
+	}
+	return h
 }
 
 type registerRequest struct {
@@ -99,6 +110,15 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	h.setSessionCookie(w, result.RawToken, result.ExpiresAt)
 	h.logger.Info("user_registered", "user_id", result.User.ID, "workspace_id", result.Workspace.ID)
+	h.auditPub.Publish(audit.AuditEvent{
+		WorkspaceID:   result.Workspace.ID,
+		ActorType:     audit.ActorHuman,
+		ActorID:       result.User.ID,
+		ResourceType:  "session",
+		Action:        "auth.register",
+		Outcome:       audit.OutcomeSuccess,
+		CorrelationID: r.Header.Get("X-Correlation-ID"),
+	})
 
 	writeJSON(w, http.StatusCreated, authResponse{
 		User:      result.User,
@@ -132,6 +152,15 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	h.setSessionCookie(w, result.RawToken, result.ExpiresAt)
 	h.logger.Info("login_succeeded", "user_id", result.User.ID, "workspace_id", result.Workspace.ID)
+	h.auditPub.Publish(audit.AuditEvent{
+		WorkspaceID:   result.Workspace.ID,
+		ActorType:     audit.ActorHuman,
+		ActorID:       result.User.ID,
+		ResourceType:  "session",
+		Action:        "auth.login_local",
+		Outcome:       audit.OutcomeSuccess,
+		CorrelationID: r.Header.Get("X-Correlation-ID"),
+	})
 
 	writeJSON(w, http.StatusOK, authResponse{
 		User:      result.User,
@@ -248,6 +277,16 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 
 	h.setSessionCookie(w, result.RawToken, result.ExpiresAt)
 	h.logger.Info("oauth_login_succeeded", "user_id", result.User.ID, "workspace_id", result.Workspace.ID, "provider", "google")
+	h.auditPub.Publish(audit.AuditEvent{
+		WorkspaceID:   result.Workspace.ID,
+		ActorType:     audit.ActorHuman,
+		ActorID:       result.User.ID,
+		ResourceType:  "session",
+		Action:        "auth.login_google",
+		Outcome:       audit.OutcomeSuccess,
+		CorrelationID: r.Header.Get("X-Correlation-ID"),
+		Metadata:      map[string]any{"provider": "google"},
+	})
 	http.Redirect(w, r, returnTo, http.StatusFound)
 }
 

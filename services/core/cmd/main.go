@@ -13,6 +13,7 @@ import (
 	"github.com/osknow/osknow/services/core/internal/application"
 	"github.com/osknow/osknow/services/core/internal/infrastructure"
 	"github.com/osknow/osknow/services/core/internal/presentation"
+	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
 	"github.com/osknow/osknow/services/shared/httpx"
@@ -82,6 +83,13 @@ func main() {
 	defer func() { _ = rabbitPub.Close() }()
 	logger.Info("rabbitmq publisher initialized", "queue", queueName)
 
+	auditPub, err := audit.NewAsyncRabbitPublisher(cfg.Require("RABBITMQ_URL"), audit.DefaultQueueName, logger)
+	if err != nil {
+		logger.Warn("audit publisher disabled", "error", err)
+	} else {
+		defer func() { _ = auditPub.Close() }()
+	}
+
 	maxImportBytes := application.DefaultMaxImportFileBytes
 	if rawMax := strings.TrimSpace(os.Getenv("MAX_IMPORT_FILE_BYTES")); rawMax != "" {
 		parsed, parseErr := strconv.ParseInt(rawMax, 10, 64)
@@ -121,11 +129,12 @@ func main() {
 	}
 
 	router := presentation.NewRouter(checks, presentation.RouterHandlers{
-		Workspace: wsHandler,
-		Knowledge: kHandler,
-		Document:  docHandler,
-		Capture:   capHandler,
-		Library:   libHandler,
+		Workspace:      wsHandler,
+		Knowledge:      kHandler,
+		Document:       docHandler,
+		Capture:        capHandler,
+		Library:        libHandler,
+		AuditPublisher: auditPub,
 	}, logger)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {

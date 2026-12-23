@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/osknow/osknow/services/gateway/internal/domain"
+	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/health"
 )
 
@@ -33,9 +34,11 @@ type RouterConfig struct {
 	AuthServiceURL   string
 	CoreServiceURL   string
 	SearchServiceURL string
+	AuditServiceURL  string
 	WebBackofficeURL string
 	SessionValidator domain.SessionValidator
 	APIKeyValidator  domain.APIKeyValidator
+	AuditPublisher   audit.Publisher
 	Logger           *slog.Logger
 }
 
@@ -81,6 +84,19 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		}
 		searchProxy = newReverseProxy(searchTarget, true, logger)
 	}
+	var auditProxy http.Handler
+	if strings.TrimSpace(cfg.AuditServiceURL) != "" {
+		auditTarget, err := parseServiceURL("AUDIT_SERVICE_URL", cfg.AuditServiceURL)
+		if err != nil {
+			return nil, err
+		}
+		auditProxy = newReverseProxy(auditTarget, true, logger)
+	}
+
+	auditPub := cfg.AuditPublisher
+	if auditPub == nil {
+		auditPub = audit.NoopPublisher{}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("gateway", cfg.HealthChecks, 1500*time.Millisecond))
@@ -110,13 +126,17 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 			authProtectedProxy.ServeHTTP(w, r)
 			return
 		}
+		if auditProxy != nil && isWorkspaceAuditPath(r.URL.Path) {
+			auditProxy.ServeHTTP(w, r)
+			return
+		}
 		if searchProxy != nil && isWorkspaceSearchPath(r.URL.Path) {
 			searchProxy.ServeHTTP(w, r)
 			return
 		}
 		coreProxy.ServeHTTP(w, r)
 	})
-	protectedAPI := writeGuard(requireAPIAuth(cfg.SessionValidator, apiKeyValidator, logger, apiUpstream))
+	protectedAPI := writeGuard(requireAPIAuth(cfg.SessionValidator, apiKeyValidator, auditPub, logger, apiUpstream))
 	mux.Handle("/api/", protectedAPI)
 	mux.Handle("/api", protectedAPI)
 
@@ -153,6 +173,17 @@ func isWorkspaceSearchPath(path string) bool {
 	rest := strings.TrimPrefix(trimmed, prefix)
 	parts := strings.Split(rest, "/")
 	return len(parts) == 2 && parts[0] != "" && parts[1] == "search"
+}
+
+func isWorkspaceAuditPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	const prefix = "/api/v1/workspaces/"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(trimmed, prefix)
+	parts := strings.Split(rest, "/")
+	return len(parts) >= 2 && parts[0] != "" && parts[1] == "audit-events"
 }
 
 func isWorkspaceCredentialPath(path string) bool {
@@ -215,11 +246,11 @@ func requireSession(validator domain.SessionValidator, logger *slog.Logger, next
 	})
 }
 
-func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator domain.APIKeyValidator, logger *slog.Logger, next http.Handler) http.Handler {
+func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator domain.APIKeyValidator, auditPub audit.Publisher, logger *slog.Logger, next http.Handler) http.Handler {
 	sessionHandler := requireSession(sessionValidator, logger, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Gestão de api-keys e mcp-tokens exige estritamente sessão humana.
-		if isWorkspaceCredentialPath(r.URL.Path) {
+		// Gestão de api-keys, mcp-tokens e consulta de audit-events exigem estritamente sessão humana.
+		if isWorkspaceCredentialPath(r.URL.Path) || isWorkspaceAuditPath(r.URL.Path) {
 			sessionHandler.ServeHTTP(w, r)
 			return
 		}
@@ -244,6 +275,16 @@ func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator do
 
 		val, err := apiKeyValidator.ValidateAPIKey(r.Context(), rawAPIKey, corrID)
 		if err != nil {
+			auditPub.Publish(audit.AuditEvent{
+				WorkspaceID:      wsID,
+				ActorType:        audit.ActorSystem,
+				ActorID:          "api_key",
+				CredentialPrefix: rawAPIKey,
+				ResourceType:     "rest_api",
+				Action:           r.Method + " " + r.URL.Path,
+				Outcome:          audit.OutcomeDenied,
+				CorrelationID:    corrID,
+			})
 			switch {
 			case errors.Is(err, domain.ErrUnauthorized):
 				writeJSONError(w, http.StatusUnauthorized, "API Key inválida, revogada ou expirada")
@@ -257,19 +298,60 @@ func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator do
 		}
 
 		if val == nil || !val.Valid || strings.TrimSpace(val.WorkspaceID) == "" || strings.TrimSpace(val.CreatedByUserID) == "" {
+			auditPub.Publish(audit.AuditEvent{
+				WorkspaceID:      wsID,
+				ActorType:        audit.ActorSystem,
+				ActorID:          "api_key",
+				CredentialPrefix: rawAPIKey,
+				ResourceType:     "rest_api",
+				Action:           r.Method + " " + r.URL.Path,
+				Outcome:          audit.OutcomeDenied,
+				CorrelationID:    corrID,
+			})
 			writeJSONError(w, http.StatusUnauthorized, "API Key inválida, revogada ou expirada")
 			return
 		}
 
 		if val.WorkspaceID != wsID {
+			auditPub.Publish(audit.AuditEvent{
+				WorkspaceID:      wsID,
+				ActorType:        audit.ActorSystem,
+				ActorID:          val.CreatedByUserID,
+				CredentialPrefix: rawAPIKey,
+				ResourceType:     "rest_api",
+				Action:           r.Method + " " + r.URL.Path,
+				Outcome:          audit.OutcomeDenied,
+				CorrelationID:    corrID,
+			})
 			writeJSONError(w, http.StatusForbidden, "API Key não pertence ao workspace solicitado")
 			return
 		}
 
 		if errMsg := authorizeAPIKeyRequest(r.Method, r.URL.Path, val); errMsg != "" {
+			auditPub.Publish(audit.AuditEvent{
+				WorkspaceID:      wsID,
+				ActorType:        audit.ActorSystem,
+				ActorID:          val.CreatedByUserID,
+				CredentialPrefix: rawAPIKey,
+				ResourceType:     "rest_api",
+				Action:           r.Method + " " + r.URL.Path,
+				Outcome:          audit.OutcomeDenied,
+				CorrelationID:    corrID,
+			})
 			writeJSONError(w, http.StatusForbidden, errMsg)
 			return
 		}
+
+		auditPub.Publish(audit.AuditEvent{
+			WorkspaceID:      val.WorkspaceID,
+			ActorType:        audit.ActorSystem,
+			ActorID:          val.CreatedByUserID,
+			CredentialPrefix: rawAPIKey,
+			ResourceType:     "rest_api",
+			Action:           r.Method + " " + r.URL.Path,
+			Outcome:          audit.OutcomeSuccess,
+			CorrelationID:    corrID,
+		})
 
 		setAuditContext(r.Context(), val.CreatedByUserID, val.WorkspaceID)
 		ctx := context.WithValue(r.Context(), authIdentityContextKey, &authIdentity{

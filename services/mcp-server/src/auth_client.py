@@ -5,6 +5,7 @@ from __future__ import annotations
 import httpx
 from pydantic import ValidationError
 
+from src.audit_publisher import mask_credential_prefix
 from src.models import MCPTokenContext
 
 _REST_API_KEY_PREFIXES = ("osk_live_", "osk_api_")
@@ -88,6 +89,7 @@ class AuthClient:
         try:
             payload = response.json()
             payload["correlation_id"] = correlation_id
+            payload["credential_prefix"] = mask_credential_prefix(token)
             context = MCPTokenContext.model_validate(payload)
         except (ValueError, ValidationError) as exc:
             raise MCPAuthError(503, "resposta inválida do serviço de autenticação") from exc

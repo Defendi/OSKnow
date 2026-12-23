@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from src.audit_publisher import AuditEmitter, AuditEvent, mask_credential_prefix
 from src.auth_client import AuthClient, MCPAuthError, extract_bearer_token
 from src.internal_client import InternalServiceClient
 from src.logging_utils import clear_correlation_id, set_correlation_id
@@ -29,9 +30,15 @@ logger = logging.getLogger(__name__)
 class MCPAuthMiddleware:
     """Middleware ASGI fail-closed para validar Tokens MCP e rejeitar API Keys REST."""
 
-    def __init__(self, app: ASGIApp, auth_client: AuthClient) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        auth_client: AuthClient,
+        audit_emitter: AuditEmitter | None = None,
+    ) -> None:
         self._app = app
         self._auth_client = auth_client
+        self._audit = audit_emitter
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -57,6 +64,22 @@ class MCPAuthMiddleware:
                 "mcp_auth_rejected",
                 extra={"status_code": exc.status_code, "reason": exc.detail},
             )
+            if self._audit is not None:
+                auth_hdr = headers.get("authorization", "")
+                raw_tok = auth_hdr.split(None, 1)[1].strip() if " " in auth_hdr else ""
+                self._audit.emit(
+                    AuditEvent.create(
+                        workspace_id="unknown",
+                        actor_id="unknown",
+                        credential_prefix=mask_credential_prefix(raw_tok),
+                        resource_type="mcp_auth",
+                        action="mcp_auth",
+                        outcome="negado",
+                        resource_id="",
+                        correlation_id=correlation_id,
+                        metadata={"status_code": exc.status_code, "reason": exc.detail},
+                    )
+                )
             response = JSONResponse(
                 status_code=exc.status_code,
                 content={"error": exc.detail},
@@ -75,14 +98,17 @@ def _require_context() -> MCPTokenContext:
     return ctx
 
 
-def create_mcp_server(internal_client: InternalServiceClient) -> FastMCP:
+def create_mcp_server(
+    internal_client: InternalServiceClient,
+    audit_emitter: AuditEmitter | None = None,
+) -> FastMCP:
     """Instancia o servidor FastMCP do OSKnow com as 6 ferramentas padronizadas."""
     mcp = FastMCP(
         "OSKnow",
         streamable_http_path="/",
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
-    tools = MCPKnowledgeTools(internal_client)
+    tools = MCPKnowledgeTools(internal_client, audit_emitter=audit_emitter)
 
     @mcp.tool(
         name="list_collections",
@@ -183,11 +209,12 @@ def create_asgi_app(
     auth_client: AuthClient,
     internal_client: InternalServiceClient,
     mcp_server: FastMCP | None = None,
+    audit_emitter: AuditEmitter | None = None,
 ) -> Starlette:
     """Monta a aplicação ASGI com /health e /mcp protegido por Token MCP."""
-    mcp = mcp_server or create_mcp_server(internal_client)
+    mcp = mcp_server or create_mcp_server(internal_client, audit_emitter=audit_emitter)
     mcp_http_app = mcp.streamable_http_app()
-    protected_mcp = MCPAuthMiddleware(mcp_http_app, auth_client)
+    protected_mcp = MCPAuthMiddleware(mcp_http_app, auth_client, audit_emitter=audit_emitter)
 
     async def health(_request: Request) -> JSONResponse:
         auth_ok, core_ok, search_ok = await asyncio.gather(

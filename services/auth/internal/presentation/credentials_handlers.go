@@ -11,6 +11,7 @@ import (
 
 	"github.com/osknow/osknow/services/auth/internal/application"
 	"github.com/osknow/osknow/services/auth/internal/domain"
+	"github.com/osknow/osknow/services/shared/audit"
 )
 
 // CredentialsUseCases define os casos de uso de API Keys e Tokens MCP para os handlers HTTP.
@@ -30,8 +31,9 @@ type CredentialsUseCases interface {
 
 // CredentialsHandler expõe endpoints de gestão e validação de API Keys e Tokens MCP.
 type CredentialsHandler struct {
-	service CredentialsUseCases
-	logger  *slog.Logger
+	service  CredentialsUseCases
+	logger   *slog.Logger
+	auditPub audit.Publisher
 }
 
 // NewCredentialsHandler instancia o handler HTTP de credenciais programáticas.
@@ -40,9 +42,18 @@ func NewCredentialsHandler(service CredentialsUseCases, logger *slog.Logger) *Cr
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 	return &CredentialsHandler{
-		service: service,
-		logger:  logger,
+		service:  service,
+		logger:   logger,
+		auditPub: audit.NoopPublisher{},
 	}
+}
+
+// WithAuditPublisher configura o publicador assíncrono de eventos de auditoria.
+func (h *CredentialsHandler) WithAuditPublisher(pub audit.Publisher) *CredentialsHandler {
+	if pub != nil {
+		h.auditPub = pub
+	}
+	return h
 }
 
 type createAPIKeyRequest struct {
@@ -87,10 +98,12 @@ func (h *CredentialsHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request
 		ExpiresAt:   req.ExpiresAt,
 	})
 	if err != nil {
+		h.publishCredentialAudit(r, wsID, userID, "", "api_key", "", "api_key.create", err)
 		h.handleCredentialError(w, err, "create_api_key")
 		return
 	}
 
+	h.publishCredentialAudit(r, wsID, userID, created.APIKey.KeyPrefix, "api_key", created.APIKey.ID, "api_key.create", nil)
 	h.logger.Info("api_key_created", "workspace_id", wsID, "user_id", userID, "key_id", created.APIKey.ID, "key_prefix", created.APIKey.KeyPrefix)
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -125,10 +138,12 @@ func (h *CredentialsHandler) RotateAPIKey(w http.ResponseWriter, r *http.Request
 
 	rotated, err := h.service.RotateAPIKey(r.Context(), wsID, userID, keyID)
 	if err != nil {
+		h.publishCredentialAudit(r, wsID, userID, "", "api_key", keyID, "api_key.rotate", err)
 		h.handleCredentialError(w, err, "rotate_api_key")
 		return
 	}
 
+	h.publishCredentialAudit(r, wsID, userID, rotated.APIKey.KeyPrefix, "api_key", rotated.APIKey.ID, "api_key.rotate", nil)
 	h.logger.Info("api_key_rotated", "workspace_id", wsID, "user_id", userID, "previous_key_id", keyID, "new_key_id", rotated.APIKey.ID)
 	writeJSON(w, http.StatusOK, rotated)
 }
@@ -144,10 +159,12 @@ func (h *CredentialsHandler) RevokeAPIKey(w http.ResponseWriter, r *http.Request
 	keyID := strings.TrimSpace(r.PathValue("id"))
 
 	if err := h.service.RevokeAPIKey(r.Context(), wsID, userID, keyID); err != nil {
+		h.publishCredentialAudit(r, wsID, userID, "", "api_key", keyID, "api_key.revoke", err)
 		h.handleCredentialError(w, err, "revoke_api_key")
 		return
 	}
 
+	h.publishCredentialAudit(r, wsID, userID, "", "api_key", keyID, "api_key.revoke", nil)
 	h.logger.Info("api_key_revoked", "workspace_id", wsID, "user_id", userID, "key_id", keyID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
@@ -176,10 +193,12 @@ func (h *CredentialsHandler) CreateMCPToken(w http.ResponseWriter, r *http.Reque
 		ExpiresAt:   req.ExpiresAt,
 	})
 	if err != nil {
+		h.publishCredentialAudit(r, wsID, userID, "", "mcp_token", "", "mcp_token.create", err)
 		h.handleCredentialError(w, err, "create_mcp_token")
 		return
 	}
 
+	h.publishCredentialAudit(r, wsID, userID, created.MCPToken.TokenPrefix, "mcp_token", created.MCPToken.ID, "mcp_token.create", nil)
 	h.logger.Info("mcp_token_created", "workspace_id", wsID, "user_id", userID, "token_id", created.MCPToken.ID, "token_prefix", created.MCPToken.TokenPrefix)
 	writeJSON(w, http.StatusCreated, created)
 }
@@ -214,10 +233,12 @@ func (h *CredentialsHandler) RotateMCPToken(w http.ResponseWriter, r *http.Reque
 
 	rotated, err := h.service.RotateMCPToken(r.Context(), wsID, userID, tokenID)
 	if err != nil {
+		h.publishCredentialAudit(r, wsID, userID, "", "mcp_token", tokenID, "mcp_token.rotate", err)
 		h.handleCredentialError(w, err, "rotate_mcp_token")
 		return
 	}
 
+	h.publishCredentialAudit(r, wsID, userID, rotated.MCPToken.TokenPrefix, "mcp_token", rotated.MCPToken.ID, "mcp_token.rotate", nil)
 	h.logger.Info("mcp_token_rotated", "workspace_id", wsID, "user_id", userID, "previous_token_id", tokenID, "new_token_id", rotated.MCPToken.ID)
 	writeJSON(w, http.StatusOK, rotated)
 }
@@ -233,10 +254,12 @@ func (h *CredentialsHandler) RevokeMCPToken(w http.ResponseWriter, r *http.Reque
 	tokenID := strings.TrimSpace(r.PathValue("id"))
 
 	if err := h.service.RevokeMCPToken(r.Context(), wsID, userID, tokenID); err != nil {
+		h.publishCredentialAudit(r, wsID, userID, "", "mcp_token", tokenID, "mcp_token.revoke", err)
 		h.handleCredentialError(w, err, "revoke_mcp_token")
 		return
 	}
 
+	h.publishCredentialAudit(r, wsID, userID, "", "mcp_token", tokenID, "mcp_token.revoke", nil)
 	h.logger.Info("mcp_token_revoked", "workspace_id", wsID, "user_id", userID, "token_id", tokenID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
@@ -303,4 +326,29 @@ func (h *CredentialsHandler) handleCredentialError(w http.ResponseWriter, err er
 		h.logger.Error("credential_internal_error", "operation", operation, "error", err)
 		writeError(w, http.StatusInternalServerError, "erro interno de credenciais")
 	}
+}
+
+func (h *CredentialsHandler) publishCredentialAudit(r *http.Request, workspaceID, userID, prefix, resType, resID, action string, err error) {
+	if strings.TrimSpace(workspaceID) == "" {
+		return
+	}
+	outcome := audit.OutcomeSuccess
+	if err != nil {
+		if errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrUnauthorized) || errors.Is(err, domain.ErrChannelMismatch) {
+			outcome = audit.OutcomeDenied
+		} else {
+			outcome = audit.OutcomeError
+		}
+	}
+	h.auditPub.Publish(audit.AuditEvent{
+		WorkspaceID:      workspaceID,
+		ActorType:        audit.ActorHuman,
+		ActorID:          userID,
+		CredentialPrefix: prefix,
+		ResourceType:     resType,
+		ResourceID:       resID,
+		Action:           action,
+		Outcome:          outcome,
+		CorrelationID:    r.Header.Get("X-Correlation-ID"),
+	})
 }

@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/osknow/osknow/services/gateway/internal/infrastructure"
 	"github.com/osknow/osknow/services/gateway/internal/presentation"
+	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
 	"github.com/osknow/osknow/services/shared/httpx"
@@ -46,6 +48,17 @@ func main() {
 
 	authClient := infrastructure.NewAuthClient(cfg.Require("AUTH_SERVICE_URL"), 3*time.Second)
 
+	var auditPub audit.Publisher = audit.NoopPublisher{}
+	if rabbitURL := strings.TrimSpace(os.Getenv("RABBITMQ_URL")); rabbitURL != "" {
+		pub, pubErr := audit.NewAsyncRabbitPublisher(rabbitURL, audit.DefaultQueueName, logger)
+		if pubErr != nil {
+			logger.Warn("audit publisher disabled", "error", pubErr)
+		} else {
+			auditPub = pub
+			defer func() { _ = pub.Close() }()
+		}
+	}
+
 	router, err := presentation.NewRouter(presentation.RouterConfig{
 		HealthChecks: map[string]health.DependencyCheck{
 			"postgres": pgCheck,
@@ -53,9 +66,11 @@ func main() {
 		AuthServiceURL:   cfg.Require("AUTH_SERVICE_URL"),
 		CoreServiceURL:   cfg.Require("CORE_SERVICE_URL"),
 		SearchServiceURL: os.Getenv("SEARCH_SERVICE_URL"),
+		AuditServiceURL:  os.Getenv("AUDIT_SERVICE_URL"),
 		WebBackofficeURL: os.Getenv("WEB_BACKOFFICE_URL"),
 		SessionValidator: authClient,
 		APIKeyValidator:  authClient,
+		AuditPublisher:   auditPub,
 		Logger:           logger,
 	})
 	if err != nil {

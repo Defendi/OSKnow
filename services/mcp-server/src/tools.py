@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.audit_publisher import AuditEmitter, AuditEvent
 from src.internal_client import InternalServiceClient, InternalServiceError
 from src.models import MCPTokenContext
 
@@ -79,8 +80,39 @@ def _is_notebook_allowed(
 class MCPKnowledgeTools:
     """Camada de aplicação das 6 ferramentas MCP apoiada no InternalServiceClient."""
 
-    def __init__(self, internal_client: InternalServiceClient) -> None:
+    def __init__(
+        self,
+        internal_client: InternalServiceClient,
+        audit_emitter: AuditEmitter | None = None,
+    ) -> None:
         self._client = internal_client
+        self._audit = audit_emitter
+
+    def _emit_audit(
+        self,
+        context: MCPTokenContext,
+        *,
+        action: str,
+        outcome: str,
+        resource_type: str = "mcp_tool",
+        resource_id: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        if self._audit is None:
+            return
+        self._audit.emit(
+            AuditEvent.create(
+                workspace_id=context.workspace_id,
+                actor_id=context.user_id,
+                credential_prefix=context.credential_prefix,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                action=action,
+                outcome=outcome,
+                correlation_id=context.correlation_id,
+                metadata=metadata,
+            )
+        )
 
     async def list_collections(
         self,
@@ -133,6 +165,13 @@ class MCPKnowledgeTools:
                 )
 
         page, total, has_more = _paginate(filtered_collections, limit, offset)
+        self._emit_audit(
+            context,
+            action="list_collections",
+            outcome="sucesso",
+            resource_type="collection",
+            metadata={"total": total},
+        )
         return {
             "items": page,
             "total": total,
@@ -161,6 +200,13 @@ class MCPKnowledgeTools:
             nb_info = notebooks_map.get(notebook_id)
             col_id = str(nb_info.get("collection_id", "")) if nb_info else None
             if not _is_notebook_allowed(context, notebook_id, col_id):
+                self._emit_audit(
+                    context,
+                    action="search_knowledge",
+                    outcome="negado",
+                    resource_type="notebook",
+                    resource_id=notebook_id,
+                )
                 raise MCPToolAccessError("forbidden", "caderno fora do escopo do token MCP")
 
         search_payload: dict[str, Any] = {
@@ -203,6 +249,14 @@ class MCPKnowledgeTools:
             total = int(resp.get("total", len(page)))
             has_more = (offset + len(page)) < total
 
+        self._emit_audit(
+            context,
+            action="search_knowledge",
+            outcome="sucesso",
+            resource_type="mcp_tool",
+            resource_id=notebook_id or "",
+            metadata={"mode": mode, "total": total},
+        )
         return {
             "mode": resp.get("mode", mode),
             "query": query,
@@ -228,6 +282,13 @@ class MCPKnowledgeTools:
 
         notebooks_map = await self._load_notebooks_map(context)
         if not _is_collection_allowed(context, collection_id, list(notebooks_map.values())):
+            self._emit_audit(
+                context,
+                action="search_by_collection",
+                outcome="negado",
+                resource_type="collection",
+                resource_id=collection_id,
+            )
             raise MCPToolAccessError("forbidden", "coleção fora do escopo do token MCP")
 
         resp = await self._client.post_search(
@@ -253,6 +314,14 @@ class MCPKnowledgeTools:
         ]
         total = int(resp.get("total", len(formatted)))
         has_more = (offset + len(formatted)) < total
+        self._emit_audit(
+            context,
+            action="search_by_collection",
+            outcome="sucesso",
+            resource_type="collection",
+            resource_id=collection_id,
+            metadata={"mode": mode, "total": total},
+        )
         return {
             "collection_id": collection_id,
             "mode": resp.get("mode", mode),
@@ -270,7 +339,24 @@ class MCPKnowledgeTools:
         document_id: str,
     ) -> dict[str, Any]:
         """Obtém metadados do documento com proveniência validando escopo do Token MCP."""
-        doc, collection_id = await self._fetch_authorized_document(context, document_id)
+        try:
+            doc, collection_id = await self._fetch_authorized_document(context, document_id)
+        except MCPToolAccessError:
+            self._emit_audit(
+                context,
+                action="get_document",
+                outcome="negado",
+                resource_type="document",
+                resource_id=document_id,
+            )
+            raise
+        self._emit_audit(
+            context,
+            action="get_document",
+            outcome="sucesso",
+            resource_type="document",
+            resource_id=document_id,
+        )
         return {
             "document_id": str(doc.get("id", document_id)),
             "workspace_id": str(doc.get("workspace_id", context.workspace_id)),
@@ -297,7 +383,17 @@ class MCPKnowledgeTools:
         max_chars = max(1, min(max_chars, 100000))
         offset = max(0, offset)
 
-        doc, collection_id = await self._fetch_authorized_document(context, document_id)
+        try:
+            doc, collection_id = await self._fetch_authorized_document(context, document_id)
+        except MCPToolAccessError:
+            self._emit_audit(
+                context,
+                action="get_document_content",
+                outcome="negado",
+                resource_type="document",
+                resource_id=document_id,
+            )
+            raise
         if version is not None:
             ver_resp = await self._client.get_core(
                 context,
@@ -319,6 +415,14 @@ class MCPKnowledgeTools:
         total_chars = len(full_content)
         sliced = full_content[offset : offset + max_chars]
         has_more = (offset + len(sliced)) < total_chars
+        self._emit_audit(
+            context,
+            action="get_document_content",
+            outcome="sucesso",
+            resource_type="document",
+            resource_id=document_id,
+            metadata={"version": resolved_version, "total_chars": total_chars},
+        )
 
         return {
             "document_id": str(doc.get("id", document_id)),
@@ -346,7 +450,17 @@ class MCPKnowledgeTools:
         limit = max(1, min(limit, 100))
         offset = max(0, offset)
 
-        await self._fetch_authorized_document(context, document_id)
+        try:
+            await self._fetch_authorized_document(context, document_id)
+        except MCPToolAccessError:
+            self._emit_audit(
+                context,
+                action="get_related_documents",
+                outcome="negado",
+                resource_type="document",
+                resource_id=document_id,
+            )
+            raise
         rels_resp = await self._client.get_core(
             context,
             f"/api/v1/workspaces/{context.workspace_id}/documents/{document_id}/relations",
@@ -390,6 +504,14 @@ class MCPKnowledgeTools:
             )
 
         page, total, has_more = _paginate(visible_items, limit, offset)
+        self._emit_audit(
+            context,
+            action="get_related_documents",
+            outcome="sucesso",
+            resource_type="document",
+            resource_id=document_id,
+            metadata={"total": total},
+        )
         return {
             "document_id": document_id,
             "items": page,
