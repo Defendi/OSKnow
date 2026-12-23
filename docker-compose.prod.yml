@@ -1,0 +1,429 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: osknow-postgres
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-osknow}
+      POSTGRES_USER: ${POSTGRES_USER:-osknow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatoria}
+    volumes:
+      - osknow_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-osknow} -d ${POSTGRES_DB:-osknow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - osknow_net
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+  core:
+    image: gotryx/osknow-core:latest
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+    container_name: osknow-core
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: 8082
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-filesystem}
+      STORAGE_ROOT: ${STORAGE_ROOT:-/var/lib/osknow/library}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
+      INGESTION_QUEUE_NAME: ${INGESTION_QUEUE_NAME:-osknow.ingestion.jobs}
+      MAX_IMPORT_FILE_BYTES: ${MAX_IMPORT_FILE_BYTES:-26214400}
+    volumes:
+      - osknow_library_data:/var/lib/osknow/library
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow_net
+      - gotryx_net
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+  auth:
+    image: gotryx/osknow-auth:latest
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
+    container_name: osknow-auth
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: 8081
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID obrigatorio}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET obrigatorio}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:?GOOGLE_REDIRECT_URI obrigatorio}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET obrigatorio}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow_net
+      - gotryx_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+  search-service:
+    image: gotryx/osknow-search-service:latest
+    build:
+      context: .
+      dockerfile: services/search-service/Dockerfile
+    container_name: osknow-search-service
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: 8085
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      OSKNOW_EMBEDDING_PROVIDER: ${OSKNOW_EMBEDDING_PROVIDER:-deterministic}
+      OSKNOW_EMBEDDING_MODEL_ID: ${OSKNOW_EMBEDDING_MODEL_ID:-osknow-hash-v1}
+      OSKNOW_EMBEDDING_DIMENSIONS: ${OSKNOW_EMBEDDING_DIMENSIONS:-384}
+      OSKNOW_EMBEDDING_API_URL: ${OSKNOW_EMBEDDING_API_URL:-}
+      OSKNOW_EMBEDDING_API_KEY: ${OSKNOW_EMBEDDING_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8085/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow_net
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+        reservations:
+          cpus: "0.15"
+          memory: 128M
+
+  ingestion-workers:
+    image: gotryx/osknow-ingestion-workers:latest
+    build:
+      context: .
+      dockerfile: services/ingestion-workers/Dockerfile
+    container_name: osknow-ingestion-workers
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
+      INGESTION_QUEUE_NAME: ${INGESTION_QUEUE_NAME:-osknow.ingestion.jobs}
+      INGESTION_DLX_NAME: ${INGESTION_DLX_NAME:-osknow.ingestion.dlx}
+      INGESTION_DLQ_NAME: ${INGESTION_DLQ_NAME:-osknow.ingestion.dlq}
+      STORAGE_ROOT: ${STORAGE_ROOT:-/var/lib/osknow/library}
+      MAX_JOB_RETRIES: ${MAX_JOB_RETRIES:-3}
+      PREFETCH_COUNT: ${PREFETCH_COUNT:-1}
+      HEALTH_PORT: 8084
+    volumes:
+      - osknow_library_data:/var/lib/osknow/library
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8084/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow_net
+      - gotryx_net
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.15"
+          memory: 128M
+
+  audit-service:
+    image: gotryx/osknow-audit-service:latest
+    build:
+      context: .
+      dockerfile: services/audit-service/Dockerfile
+    container_name: osknow-audit-service
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: 8087
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
+      AUDIT_QUEUE_NAME: ${AUDIT_QUEUE_NAME:-osknow.audit.events}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8087/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow_net
+      - gotryx_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+  web-backoffice:
+    image: gotryx/osknow-web-backoffice:latest
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: osknow-web-backoffice
+    restart: on-failure:5
+    logging: *default-logging
+    ports:
+      - "127.0.0.1:${OSKNOW_WEB_PORT:-13000}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+        reservations:
+          cpus: "0.05"
+          memory: 32M
+
+  gateway:
+    image: gotryx/osknow-gateway:latest
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile
+    container_name: osknow-gateway
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: 8080
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      AUTH_SERVICE_URL: http://auth:8081
+      CORE_SERVICE_URL: http://core:8082
+      SEARCH_SERVICE_URL: http://search-service:8085
+      AUDIT_SERVICE_URL: http://audit-service:8087
+      MANAGEMENT_API_URL: http://management-api:8083
+      WEB_BACKOFFICE_URL: http://web-backoffice:80
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET obrigatorio}
+      RATE_LIMIT_WORKSPACE_RPM: ${RATE_LIMIT_WORKSPACE_RPM:-120}
+      RATE_LIMIT_WORKSPACE_BURST: ${RATE_LIMIT_WORKSPACE_BURST:-30}
+      RATE_LIMIT_CREDENTIAL_RPM: ${RATE_LIMIT_CREDENTIAL_RPM:-60}
+      RATE_LIMIT_CREDENTIAL_BURST: ${RATE_LIMIT_CREDENTIAL_BURST:-20}
+    ports:
+      - "127.0.0.1:${OSKNOW_GATEWAY_PORT:-18080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+      search-service:
+        condition: service_healthy
+      audit-service:
+        condition: service_healthy
+      web-backoffice:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      osknow_net:
+      gotryx_net:
+        aliases:
+          - osknow-gateway
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+  management-api:
+    image: gotryx/osknow-management-api:latest
+    build:
+      context: .
+      dockerfile: services/management-api/Dockerfile
+    container_name: osknow-management-api
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: 8083
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL obrigatoria}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
+      RABBITMQ_MANAGEMENT_URL: ${RABBITMQ_MANAGEMENT_URL:-http://rabbitmq:15672}
+      RABBITMQ_USER: ${RABBITMQ_USER:?RABBITMQ_USER obrigatorio}
+      RABBITMQ_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS obrigatorio}
+      GATEWAY_SERVICE_URL: http://gateway:8080
+      AUTH_SERVICE_URL: http://auth:8081
+      CORE_SERVICE_URL: http://core:8082
+      MANAGEMENT_SERVICE_URL: http://management-api:8083
+      INGESTION_WORKERS_URL: http://ingestion-workers:8084
+      SEARCH_SERVICE_URL: http://search-service:8085
+      MCP_SERVER_URL: http://mcp-server:8086
+      AUDIT_SERVICE_URL: http://audit-service:8087
+    depends_on:
+      gateway:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - osknow_net
+      - gotryx_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+  mcp-server:
+    image: gotryx/osknow-mcp-server:latest
+    build:
+      context: .
+      dockerfile: services/mcp-server/Dockerfile
+    container_name: osknow-mcp-server
+    restart: on-failure:5
+    logging: *default-logging
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: 8086
+      AUTH_SERVICE_URL: http://auth:8081
+      CORE_SERVICE_URL: http://core:8082
+      SEARCH_SERVICE_URL: http://search-service:8085
+    ports:
+      - "127.0.0.1:${OSKNOW_MCP_PORT:-18086}:8086"
+    depends_on:
+      auth:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+      search-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8086/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      osknow_net:
+      gotryx_net:
+        aliases:
+          - osknow-mcp
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+
+volumes:
+  osknow_postgres_data:
+  osknow_library_data:
+
+networks:
+  osknow_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.24.0.0/16
+          gateway: 172.24.0.1
+  gotryx_net:
+    external: true
+    name: ${GOTRYX_NETWORK:-gotryx_net}

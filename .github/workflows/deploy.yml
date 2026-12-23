@@ -1,0 +1,346 @@
+name: Deploy OSKnow to Server
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Ação a executar no servidor'
+        required: true
+        default: 'update'
+        type: choice
+        options:
+          - update
+          - update-restart
+          - restart
+          - status
+          - logs
+      builds:
+        description: 'Quais imagens buildar (válido para update/update-restart)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - go
+          - python
+          - web
+          - none
+
+concurrency:
+  group: deploy-osknow-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Determinar parâmetros do deploy
+        id: params
+        run: |
+          if [ "${{ github.event_name }}" == "push" ]; then
+            echo "run_deploy=true" >> "$GITHUB_OUTPUT"
+            echo "restart_mode=up" >> "$GITHUB_OUTPUT"
+            echo "build_go=true" >> "$GITHUB_OUTPUT"
+            echo "build_python=true" >> "$GITHUB_OUTPUT"
+            echo "build_web=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.inputs.action }}" == "update" ] || [ "${{ github.event.inputs.action }}" == "update-restart" ]; then
+            echo "run_deploy=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event.inputs.action }}" == "update-restart" ]; then
+              echo "restart_mode=down_up" >> "$GITHUB_OUTPUT"
+            else
+              echo "restart_mode=up" >> "$GITHUB_OUTPUT"
+            fi
+            case "${{ github.event.inputs.builds }}" in
+              go)     echo "build_go=true" >> "$GITHUB_OUTPUT"; echo "build_python=false" >> "$GITHUB_OUTPUT"; echo "build_web=false" >> "$GITHUB_OUTPUT" ;;
+              python) echo "build_go=false" >> "$GITHUB_OUTPUT"; echo "build_python=true" >> "$GITHUB_OUTPUT"; echo "build_web=false" >> "$GITHUB_OUTPUT" ;;
+              web)    echo "build_go=false" >> "$GITHUB_OUTPUT"; echo "build_python=false" >> "$GITHUB_OUTPUT"; echo "build_web=true" >> "$GITHUB_OUTPUT" ;;
+              none)   echo "build_go=false" >> "$GITHUB_OUTPUT"; echo "build_python=false" >> "$GITHUB_OUTPUT"; echo "build_web=false" >> "$GITHUB_OUTPUT" ;;
+              *)      echo "build_go=true" >> "$GITHUB_OUTPUT"; echo "build_python=true" >> "$GITHUB_OUTPUT"; echo "build_web=true" >> "$GITHUB_OUTPUT" ;;
+            esac
+          else
+            echo "run_deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Atualizar repositório
+        id: repo
+        if: steps.params.outputs.run_deploy == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            git fetch origin main
+            git reset --hard "${{ github.sha }}"
+
+      - name: Capturar imagens atuais
+        id: capture_current_images
+        if: steps.params.outputs.run_deploy == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            : > .deploy_previous_images.env
+            for img in \
+              gotryx/osknow-auth \
+              gotryx/osknow-core \
+              gotryx/osknow-gateway \
+              gotryx/osknow-management-api \
+              gotryx/osknow-audit-service \
+              gotryx/osknow-ingestion-workers \
+              gotryx/osknow-search-service \
+              gotryx/osknow-mcp-server \
+              gotryx/osknow-web-backoffice; do
+              id_val=$(docker images "${img}:latest" --no-trunc -q 2>/dev/null | head -1 || true)
+              if [ -n "$id_val" ]; then
+                echo "${img}=${id_val}" >> .deploy_previous_images.env
+              fi
+            done
+
+      - name: Pré-limpeza de imagens dangling
+        id: pre_cleanup
+        if: steps.params.outputs.run_deploy == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 10m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            docker image prune -f || true
+
+      - name: Build serviços Go
+        id: build_go
+        if: steps.params.outputs.run_deploy == 'true' && steps.params.outputs.build_go == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 15m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            docker compose -f docker-compose.prod.yml build auth core gateway management-api audit-service
+
+      - name: Build serviços Python
+        id: build_python
+        if: steps.params.outputs.run_deploy == 'true' && steps.params.outputs.build_python == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 15m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            docker compose -f docker-compose.prod.yml build ingestion-workers search-service mcp-server
+
+      - name: Build Backoffice Web
+        id: build_web
+        if: steps.params.outputs.run_deploy == 'true' && steps.params.outputs.build_web == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 10m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            docker compose -f docker-compose.prod.yml build web-backoffice
+
+      - name: Subir/Atualizar containers
+        id: deploy_up
+        if: steps.params.outputs.run_deploy == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 10m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            if [ "${{ steps.params.outputs.restart_mode }}" == "down_up" ]; then
+              docker compose -f docker-compose.prod.yml down
+            fi
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans
+
+      - name: Validar saúde dos serviços
+        id: health_check
+        if: steps.params.outputs.run_deploy == 'true'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            set -a
+            source .env
+            set +a
+            GATEWAY_PORT="${OSKNOW_GATEWAY_PORT:-18080}"
+            MCP_PORT="${OSKNOW_MCP_PORT:-18086}"
+            WEB_PORT="${OSKNOW_WEB_PORT:-13000}"
+
+            for attempt in $(seq 1 18); do
+              if curl -fsS "http://127.0.0.1:${GATEWAY_PORT}/health" >/dev/null \
+                && curl -fsS "http://127.0.0.1:${MCP_PORT}/health" >/dev/null \
+                && curl -fsS "http://127.0.0.1:${WEB_PORT}/" >/dev/null; then
+                echo "=== Todos os endpoints de saúde responderam OK na tentativa ${attempt} ==="
+                docker compose -f docker-compose.prod.yml ps
+                exit 0
+              fi
+              echo "Aguardando serviços ficarem saudáveis (tentativa ${attempt}/18)..."
+              sleep 5
+            done
+
+            echo "ERRO: Timeout aguardando saúde dos serviços OSKnow"
+            docker compose -f docker-compose.prod.yml ps
+            docker compose -f docker-compose.prod.yml logs --tail=30
+            exit 1
+
+      - name: Rollback em caso de falha
+        id: rollback
+        if: steps.params.outputs.run_deploy == 'true' && failure()
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 10m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            if [ -f .deploy_previous_images.env ]; then
+              while IFS='=' read -r img_name img_id; do
+                if [ -n "$img_name" ] && [ -n "$img_id" ]; then
+                  echo "=== Revertendo ${img_name}:latest para ${img_id} ==="
+                  docker tag "$img_id" "${img_name}:latest" || \
+                    echo "AVISO: imagem anterior de ${img_name} não encontrada"
+                fi
+              done < .deploy_previous_images.env
+            fi
+            docker compose -f docker-compose.prod.yml up -d
+
+      - name: Reiniciar containers (ação restart)
+        id: action_restart
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'restart'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd /opt/gotryx/osknow
+            docker compose -f docker-compose.prod.yml restart
+            docker compose -f docker-compose.prod.yml ps
+
+      - name: Status dos containers
+        id: action_status
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'status'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 5m
+          script: |
+            cd /opt/gotryx/osknow
+            docker compose -f docker-compose.prod.yml ps
+            docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"
+
+      - name: Logs recentes
+        id: action_logs
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'logs'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          command_timeout: 5m
+          script: |
+            cd /opt/gotryx/osknow
+            docker compose -f docker-compose.prod.yml logs --tail=50
+
+      - name: Create deployment summary
+        if: always()
+        run: |
+          status_emoji() {
+            case "$1" in
+              success) echo "✅ Sucesso" ;;
+              failure) echo "❌ Falhou" ;;
+              skipped) echo "⏭️ Pulado" ;;
+              cancelled) echo "⚠️ Cancelado" ;;
+              *) echo "❓ $1" ;;
+            esac
+          }
+
+          if [ "${{ job.status }}" == "success" ]; then
+            echo "## ✅ OSKnow Deploy Summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## ❌ OSKnow Deploy Failed" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          ACTION="${{ github.event.inputs.action }}"
+          BUILDS="${{ github.event.inputs.builds }}"
+          if [ -n "$ACTION" ]; then
+            echo "**Gatilho:** workflow_dispatch (ação: $ACTION, builds: ${BUILDS:-all})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Gatilho:** push" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "**Servidor:** ${{ secrets.SERVER_IP }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "| Step | Resultado |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|------|-----------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Atualizar repositório | $(status_emoji "${{ steps.repo.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Capturar imagens atuais | $(status_emoji "${{ steps.capture_current_images.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Pré-limpeza dangling | $(status_emoji "${{ steps.pre_cleanup.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Build serviços Go | $(status_emoji "${{ steps.build_go.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Build serviços Python | $(status_emoji "${{ steps.build_python.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Build Backoffice Web | $(status_emoji "${{ steps.build_web.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Subir/Atualizar containers | $(status_emoji "${{ steps.deploy_up.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Validar saúde dos serviços | $(status_emoji "${{ steps.health_check.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Rollback (se necessário) | $(status_emoji "${{ steps.rollback.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Reiniciar containers (ação restart) | $(status_emoji "${{ steps.action_restart.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Status dos containers | $(status_emoji "${{ steps.action_status.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Logs recentes | $(status_emoji "${{ steps.action_logs.outcome }}") |" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ job.status }}" != "success" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Verifique acima qual step específico falhou." >> "$GITHUB_STEP_SUMMARY"
+          fi
