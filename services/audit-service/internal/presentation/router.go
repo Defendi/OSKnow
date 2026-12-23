@@ -12,6 +12,7 @@ import (
 	"github.com/osknow/osknow/services/audit-service/internal/application"
 	"github.com/osknow/osknow/services/audit-service/internal/domain"
 	"github.com/osknow/osknow/services/shared/health"
+	"github.com/osknow/osknow/services/shared/metrics"
 )
 
 // NewRouter configura as rotas HTTP do audit-service.
@@ -20,12 +21,14 @@ func NewRouter(checks map[string]health.DependencyCheck, svc *application.Servic
 		logger = slog.Default()
 	}
 
+	reg := metrics.NewRegistry("audit-service")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("audit-service", checks, 1500*time.Millisecond))
+	mux.HandleFunc("/metrics", reg.Handler())
 	mux.HandleFunc("/api/v1/workspaces/", func(w http.ResponseWriter, r *http.Request) {
 		handleWorkspaceAuditRoutes(w, r, svc, logger)
 	})
-	return mux
+	return reg.Middleware(mux)
 }
 
 func handleWorkspaceAuditRoutes(w http.ResponseWriter, r *http.Request, svc *application.Service, logger *slog.Logger) {

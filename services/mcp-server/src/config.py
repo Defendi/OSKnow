@@ -21,6 +21,7 @@ class Settings(BaseModel):
     http_timeout_seconds: float = Field(default=10.0, gt=0.0)
     rabbitmq_url: str = Field(default="")
     audit_queue_name: str = Field(default="osknow.audit.events", min_length=1)
+    otel_exporter_otlp_endpoint: str = Field(default="")
 
     @field_validator("auth_service_url", "core_service_url", "search_service_url")
     @classmethod
@@ -51,4 +52,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         rabbitmq_url=source.get("RABBITMQ_URL", "").strip(),
         audit_queue_name=source.get("AUDIT_QUEUE_NAME", "osknow.audit.events").strip()
         or "osknow.audit.events",
+        otel_exporter_otlp_endpoint=source.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip(),
     )

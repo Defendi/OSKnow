@@ -33,6 +33,7 @@ class Settings(BaseModel):
     prefetch_count: int = Field(default=1, ge=1)
     health_port: int = Field(default=8084, ge=1, le=65535)
     log_level: str = Field(default="INFO")
+    otel_exporter_otlp_endpoint: str = Field(default="")
 
     @field_validator(
         "database_url",
@@ -94,4 +95,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         prefetch_count=int(source.get("PREFETCH_COUNT", "1")),
         health_port=int(source.get("HEALTH_PORT", "8084")),
         log_level=source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+        otel_exporter_otlp_endpoint=source.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip(),
     )

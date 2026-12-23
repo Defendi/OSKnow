@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from src.audit_publisher import mask_credential_prefix
 from src.models import MCPTokenContext
+from src.observability import get_traceparent
 
 _REST_API_KEY_PREFIXES = ("osk_live_", "osk_api_")
 
@@ -64,6 +65,9 @@ class AuthClient:
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if correlation_id:
             headers["X-Correlation-ID"] = correlation_id
+        traceparent = get_traceparent()
+        if traceparent:
+            headers["traceparent"] = traceparent
 
         try:
             async with httpx.AsyncClient(

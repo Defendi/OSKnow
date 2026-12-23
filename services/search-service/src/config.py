@@ -23,6 +23,7 @@ class Settings(BaseModel):
     embedding_api_key: str = Field(default="")
     embedding_timeout_seconds: float = Field(default=5.0, gt=0.0)
     rrf_k: int = Field(default=60, ge=1)
+    otel_exporter_otlp_endpoint: str = Field(default="")
 
     @field_validator("database_url", "embedding_provider", "embedding_model_id")
     @classmethod
@@ -56,4 +57,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         embedding_api_key=source.get("OSKNOW_EMBEDDING_API_KEY", "").strip(),
         embedding_timeout_seconds=float(source.get("OSKNOW_EMBEDDING_TIMEOUT_SECONDS", "5.0")),
         rrf_k=int(source.get("OSKNOW_RRF_K", "60")),
+        otel_exporter_otlp_endpoint=source.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip(),
     )

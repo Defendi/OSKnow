@@ -7,6 +7,7 @@ from typing import Any
 from src.audit_publisher import AuditEmitter, AuditEvent
 from src.internal_client import InternalServiceClient, InternalServiceError
 from src.models import MCPTokenContext
+from src.observability import METRICS
 
 
 class MCPToolAccessError(PermissionError):
@@ -98,6 +99,11 @@ class MCPKnowledgeTools:
         resource_id: str = "",
         metadata: dict[str, Any] | None = None,
     ) -> None:
+        METRICS.inc_counter(
+            "mcp_tool_calls_total",
+            "Total de chamadas de ferramentas MCP",
+            {"tool": action, "outcome": outcome},
+        )
         if self._audit is None:
             return
         self._audit.emit(

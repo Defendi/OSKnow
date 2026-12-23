@@ -12,7 +12,7 @@
 
 ## 3. Observabilidade Consolidada (`management-api` e OTel)
 
-- [ ] 3.1 Instrumentar todos os serviços Go e Python com `/metrics` (Prometheus/OpenMetrics) e exportador OpenTelemetry configurável propagando `correlation_id`, verificando coleta em runtime Docker.
+- [x] 3.1 Instrumentar todos os serviços Go e Python com `/metrics` (Prometheus/OpenMetrics) e exportador OpenTelemetry configurável propagando `correlation_id`, verificando coleta em runtime Docker.
 - [ ] 3.2 Expandir `management-api` e `web-backoffice` para exibir saúde, latência, erros, profundidade de filas RabbitMQ e inspeção/reprocessamento seguro de DLQ, verificando com simulação de falha de worker.
 
 ## 4. Endurecimento, Testes de Carga e Governança Open Source (MIT)

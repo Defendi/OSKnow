@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -12,8 +13,9 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -22,6 +24,13 @@ from src.auth_client import AuthClient, MCPAuthError, extract_bearer_token
 from src.internal_client import InternalServiceClient
 from src.logging_utils import clear_correlation_id, set_correlation_id
 from src.models import MCPTokenContext, clear_mcp_context, get_mcp_context, set_mcp_context
+from src.observability import (
+    METRICS,
+    build_or_advance_traceparent,
+    clear_traceparent,
+    normalize_http_path,
+    set_traceparent,
+)
 from src.tools import MCPKnowledgeTools, MCPToolAccessError
 
 logger = logging.getLogger(__name__)
@@ -231,6 +240,52 @@ def create_asgi_app(
         }
         return JSONResponse(status_code=200 if healthy else 503, content=payload)
 
+    async def metrics(_request: Request) -> PlainTextResponse:
+        return PlainTextResponse(
+            content=METRICS.render(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    class _ObservabilityMiddleware(BaseHTTPMiddleware):
+        async def dispatch(
+            self,
+            request: Request,
+            call_next: RequestResponseEndpoint,
+        ) -> Response:
+            corr_id = request.headers.get("X-Correlation-ID", "").strip() or str(uuid.uuid4())
+            traceparent = build_or_advance_traceparent(request.headers.get("traceparent"))
+            set_correlation_id(corr_id)
+            set_traceparent(traceparent)
+            started = time.perf_counter()
+            norm_path = normalize_http_path(request.url.path)
+            try:
+                response = await call_next(request)
+                elapsed = time.perf_counter() - started
+                status_str = str(response.status_code)
+                METRICS.inc_counter(
+                    "http_requests_total",
+                    "Total de requisicoes HTTP",
+                    {"method": request.method, "path": norm_path, "status": status_str},
+                )
+                METRICS.observe_histogram(
+                    "http_request_duration_seconds",
+                    "Latencia das requisicoes HTTP em segundos",
+                    {"method": request.method, "path": norm_path},
+                    elapsed,
+                )
+                if response.status_code >= 500:
+                    METRICS.inc_counter(
+                        "http_errors_total",
+                        "Total de erros HTTP 5xx",
+                        {"method": request.method, "path": norm_path, "status": status_str},
+                    )
+                response.headers["X-Correlation-ID"] = corr_id
+                response.headers["traceparent"] = traceparent
+                return response
+            finally:
+                clear_traceparent()
+                clear_correlation_id()
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         async with mcp.session_manager.run():
@@ -238,6 +293,9 @@ def create_asgi_app(
 
     routes = [
         Route("/health", health, methods=["GET"]),
+        Route("/metrics", metrics, methods=["GET"]),
         Mount("/mcp", app=protected_mcp),
     ]
-    return Starlette(routes=routes, lifespan=lifespan)
+    app = Starlette(routes=routes, lifespan=lifespan)
+    app.add_middleware(_ObservabilityMiddleware)
+    return app

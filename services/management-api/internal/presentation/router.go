@@ -7,12 +7,15 @@ import (
 
 	"github.com/osknow/osknow/services/management-api/internal/application"
 	"github.com/osknow/osknow/services/shared/health"
+	"github.com/osknow/osknow/services/shared/metrics"
 )
 
 // NewRouter configura as rotas HTTP da API de gerenciamento.
 func NewRouter(checks map[string]health.DependencyCheck, aggregator *application.HealthAggregator) http.Handler {
+	reg := metrics.NewRegistry("management-api")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("management-api", checks, 1500*time.Millisecond))
+	mux.HandleFunc("/metrics", reg.Handler())
 
 	if aggregator != nil {
 		aggHandler := aggregatedHealthHandler(aggregator)
@@ -20,7 +23,7 @@ func NewRouter(checks map[string]health.DependencyCheck, aggregator *application
 		mux.HandleFunc("/services/health", aggHandler)
 	}
 
-	return mux
+	return reg.Middleware(mux)
 }
 
 func aggregatedHealthHandler(aggregator *application.HealthAggregator) http.HandlerFunc {

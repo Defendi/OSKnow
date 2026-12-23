@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from src.logging_utils import clear_correlation_id, set_correlation_id
 from src.models import IngestionJobMessage, JobProcessor, PermanentParseError
+from src.observability import METRICS
 from src.repository import ImportJobRepository, sanitize_error_message
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,11 @@ class IngestionWorker:
         try:
             should_process, attempts = self._repository.acquire_job_for_processing(message.job_id)
             if not should_process:
+                METRICS.inc_counter(
+                    "ingestion_jobs_total",
+                    "Total de jobs de ingestao processados",
+                    {"status": "skipped"},
+                )
                 logger.info(
                     "job_skipped_idempotent",
                     extra={
@@ -115,6 +121,11 @@ class IngestionWorker:
 
             self._repository.mark_job_completed(message.job_id, message.batch_id)
             channel.basic_ack(delivery_tag=delivery_tag)
+            METRICS.inc_counter(
+                "ingestion_jobs_total",
+                "Total de jobs de ingestao processados",
+                {"status": "completed"},
+            )
             logger.info(
                 "job_completed",
                 extra={
@@ -136,6 +147,11 @@ class IngestionWorker:
     ) -> None:
         sanitized_error = sanitize_error_message(str(exc))
         self._repository.mark_job_failed(message.job_id, message.batch_id, sanitized_error)
+        METRICS.inc_counter(
+            "ingestion_jobs_total",
+            "Total de jobs de ingestao processados",
+            {"status": "failed"},
+        )
         logger.error(
             "job_permanent_error_moved_to_dlq",
             extra={
@@ -158,6 +174,11 @@ class IngestionWorker:
         sanitized_error = sanitize_error_message(str(exc))
         if attempts < self._max_job_retries:
             self._repository.mark_job_retry_pending(message.job_id, sanitized_error)
+            METRICS.inc_counter(
+                "ingestion_jobs_total",
+                "Total de jobs de ingestao processados",
+                {"status": "retry"},
+            )
             logger.warning(
                 "job_retry_scheduled",
                 extra={
@@ -172,6 +193,11 @@ class IngestionWorker:
             return
 
         self._repository.mark_job_failed(message.job_id, message.batch_id, sanitized_error)
+        METRICS.inc_counter(
+            "ingestion_jobs_total",
+            "Total de jobs de ingestao processados",
+            {"status": "failed"},
+        )
         logger.error(
             "job_moved_to_dlq",
             extra={

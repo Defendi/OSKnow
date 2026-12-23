@@ -5,12 +5,15 @@ import (
 	"time"
 
 	"github.com/osknow/osknow/services/shared/health"
+	"github.com/osknow/osknow/services/shared/metrics"
 )
 
 // NewRouter configura as rotas HTTP do serviço de autenticação.
 func NewRouter(checks map[string]health.DependencyCheck, authHandler *AuthHandler, credentialsHandlers ...*CredentialsHandler) http.Handler {
+	reg := metrics.NewRegistry("auth")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("auth", checks, 1500*time.Millisecond))
+	mux.HandleFunc("/metrics", reg.Handler())
 
 	writeGuard := health.WriteGuard(checks["postgres"])
 
@@ -44,5 +47,5 @@ func NewRouter(checks map[string]health.DependencyCheck, authHandler *AuthHandle
 		mux.HandleFunc("POST /internal/mcp-tokens/validate", cred.ValidateMCPToken)
 	}
 
-	return mux
+	return reg.Middleware(mux)
 }

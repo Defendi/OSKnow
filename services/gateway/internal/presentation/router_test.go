@@ -882,3 +882,56 @@ func TestGateway_RateLimit_IsolatedByWorkspaceAndAPIKey(t *testing.T) {
 		t.Fatal("esperava evento de auditoria rate_limit_exceeded com outcome negado para ws-a")
 	}
 }
+
+func TestGateway_MetricsAndTraceparentPropagation(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+				User:      domain.SessionUser{ID: "u-1", Email: "u@osknow.dev"},
+				Workspace: &domain.SessionWorkspace{ID: "ws-1", Name: "WS"},
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer authSrv.Close()
+
+	var upstreamTraceparent, upstreamCorrID string
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamTraceparent = r.Header.Get("traceparent")
+		upstreamCorrID = r.Header.Get(HeaderCorrelationID)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// 1. /metrics responde 200 sem exigir sessão
+	mReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mRec := httptest.NewRecorder()
+	router.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusOK || !strings.Contains(mRec.Body.String(), `service_info{service="gateway"} 1`) {
+		t.Fatalf("esperava /metrics 200 com service_info, obtido code=%d body=%s", mRec.Code, mRec.Body.String())
+	}
+
+	// 2. Proxy propaga traceparent e X-Correlation-ID para o upstream
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
+	apiReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess-1"})
+	apiRec := httptest.NewRecorder()
+	router.ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusOK {
+		t.Fatalf("esperava 200, obtido %d", apiRec.Code)
+	}
+	if upstreamTraceparent == "" || upstreamCorrID == "" {
+		t.Fatalf("esperava traceparent e X-Correlation-ID propagados ao upstream, got tp=%q corr=%q", upstreamTraceparent, upstreamCorrID)
+	}
+}

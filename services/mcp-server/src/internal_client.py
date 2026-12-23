@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from src.models import MCPTokenContext
+from src.observability import get_traceparent
 
 
 class InternalServiceError(Exception):
@@ -45,6 +46,9 @@ class InternalServiceClient:
         }
         if context.correlation_id:
             headers["X-Correlation-ID"] = context.correlation_id
+        traceparent = get_traceparent()
+        if traceparent:
+            headers["traceparent"] = traceparent
         return headers
 
     async def get_core(

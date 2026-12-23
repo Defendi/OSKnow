@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from datetime import datetime
 from typing import Annotated
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from src.config import Settings, load_settings
 from src.embeddings import build_embedding_provider
 from src.logging_utils import clear_correlation_id, configure_logging, set_correlation_id
 from src.models import SearchMode, SearchRequest, SearchResponse
+from src.observability import (
+    METRICS,
+    build_or_advance_traceparent,
+    clear_traceparent,
+    normalize_http_path,
+    set_traceparent,
+)
 from src.repository import (
     InvalidFilterError,
     PostgresSearchRepository,
@@ -32,16 +40,46 @@ def create_app(settings: Settings, repository: SearchRepository) -> FastAPI:
 
     @app.middleware("http")
     async def _correlation_middleware(request: Request, call_next: object) -> object:
-        corr_id = request.headers.get("X-Correlation-ID", "").strip()
-        if corr_id:
-            set_correlation_id(corr_id)
+        corr_id = request.headers.get("X-Correlation-ID", "").strip() or str(uuid.uuid4())
+        traceparent = build_or_advance_traceparent(request.headers.get("traceparent"))
+        set_correlation_id(corr_id)
+        set_traceparent(traceparent)
+        started = time.perf_counter()
+        norm_path = normalize_http_path(request.url.path)
         try:
             response = await call_next(request)  # type: ignore[operator]
-            if corr_id:
-                response.headers["X-Correlation-ID"] = corr_id
+            elapsed = time.perf_counter() - started
+            status_str = str(response.status_code)
+            METRICS.inc_counter(
+                "http_requests_total",
+                "Total de requisicoes HTTP",
+                {"method": request.method, "path": norm_path, "status": status_str},
+            )
+            METRICS.observe_histogram(
+                "http_request_duration_seconds",
+                "Latencia das requisicoes HTTP em segundos",
+                {"method": request.method, "path": norm_path},
+                elapsed,
+            )
+            if response.status_code >= 500:
+                METRICS.inc_counter(
+                    "http_errors_total",
+                    "Total de erros HTTP 5xx",
+                    {"method": request.method, "path": norm_path, "status": status_str},
+                )
+            response.headers["X-Correlation-ID"] = corr_id
+            response.headers["traceparent"] = traceparent
             return response
         finally:
+            clear_traceparent()
             clear_correlation_id()
+
+    @app.get("/metrics")
+    def metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            content=METRICS.render(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/health")
     def health() -> JSONResponse:

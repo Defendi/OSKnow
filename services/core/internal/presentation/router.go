@@ -7,6 +7,7 @@ import (
 
 	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/health"
+	"github.com/osknow/osknow/services/shared/metrics"
 )
 
 // RouterHandlers agrupa os handlers de domínio registrados no roteador do core.
@@ -22,8 +23,10 @@ type RouterHandlers struct {
 
 // NewRouter configura as rotas HTTP do serviço core.
 func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers, logger *slog.Logger) http.Handler {
+	reg := metrics.NewRegistry("core")
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
+	rootMux.HandleFunc("/metrics", reg.Handler())
 
 	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil || handlers.Library != nil || handlers.Quota != nil {
 		apiMux := http.NewServeMux()
@@ -94,5 +97,5 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 		rootMux.Handle("/api/", writeGuard(AuditMiddleware(handlers.AuditPublisher, RequireUserContext(logger, apiMux))))
 	}
 
-	return rootMux
+	return reg.Middleware(rootMux)
 }

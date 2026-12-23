@@ -12,6 +12,7 @@ from src.indexing.embeddings import EmbeddingTransientError
 from src.indexing.service import IndexingService
 from src.logging_utils import clear_correlation_id, set_correlation_id
 from src.models import IndexingJobMessage
+from src.observability import METRICS
 from src.repository import sanitize_error_message
 
 logger = logging.getLogger(__name__)
@@ -84,9 +85,19 @@ class IndexingWorker:
                 version_id=message.version_id,
             )
             channel.basic_ack(delivery_tag=delivery_tag)
+            METRICS.inc_counter(
+                "indexing_jobs_total",
+                "Total de jobs de indexacao processados",
+                {"status": "completed"},
+            )
         except EmbeddingTransientError as exc:
             sanitized = sanitize_error_message(str(exc))
             if retry_count + 1 < self._max_job_retries:
+                METRICS.inc_counter(
+                    "indexing_jobs_total",
+                    "Total de jobs de indexacao processados",
+                    {"status": "retry"},
+                )
                 next_retry = retry_count + 1
                 logger.warning(
                     "indexing_retry_scheduled",
@@ -110,6 +121,11 @@ class IndexingWorker:
                 )
                 channel.basic_ack(delivery_tag=delivery_tag)
             else:
+                METRICS.inc_counter(
+                    "indexing_jobs_total",
+                    "Total de jobs de indexacao processados",
+                    {"status": "failed"},
+                )
                 logger.error(
                     "indexing_moved_to_dlq",
                     extra={
@@ -121,6 +137,11 @@ class IndexingWorker:
                 )
                 channel.basic_nack(delivery_tag=delivery_tag, requeue=False)
         except Exception as exc:
+            METRICS.inc_counter(
+                "indexing_jobs_total",
+                "Total de jobs de indexacao processados",
+                {"status": "failed"},
+            )
             logger.error(
                 "indexing_unexpected_error_moved_to_dlq",
                 extra={

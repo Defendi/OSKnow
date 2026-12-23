@@ -16,6 +16,7 @@ import (
 	"github.com/osknow/osknow/services/gateway/internal/domain"
 	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/health"
+	"github.com/osknow/osknow/services/shared/metrics"
 )
 
 const (
@@ -102,8 +103,10 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		auditPub = audit.NoopPublisher{}
 	}
 
+	reg := metrics.NewRegistry("gateway")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("gateway", cfg.HealthChecks, 1500*time.Millisecond))
+	mux.HandleFunc("/metrics", reg.Handler())
 
 	writeGuard := health.WriteGuard(cfg.HealthChecks["postgres"])
 
@@ -151,7 +154,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 	// Rotas de páginas/backoffice (opcionais nesta etapa).
 	mux.Handle("/", backofficeOrFallbackHandler(cfg.SessionValidator, logger, backofficePublicProxy, backofficeProtectedProxy))
 
-	return CorrelationAndLoggingMiddleware(logger, mux), nil
+	return reg.Middleware(CorrelationAndLoggingMiddleware(logger, mux)), nil
 }
 
 func backofficeOrFallbackHandler(validator domain.SessionValidator, logger *slog.Logger, publicProxy, protectedProxy http.Handler) http.Handler {
@@ -523,6 +526,9 @@ func newReverseProxy(target *url.URL, injectIdentity bool, logger *slog.Logger) 
 
 			if corrID := CorrelationIDFromContext(pr.In.Context()); corrID != "" {
 				pr.Out.Header.Set(HeaderCorrelationID, corrID)
+			}
+			if tp := metrics.TraceparentFromContext(pr.In.Context()); tp != "" {
+				pr.Out.Header.Set(metrics.HeaderTraceparent, tp)
 			}
 
 			if injectIdentity {
