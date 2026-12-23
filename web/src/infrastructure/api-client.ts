@@ -90,11 +90,7 @@ export class ApiClient {
     this.baseUrl = baseUrl;
   }
 
-  private async request<T>(
-    path: string,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-    init: RequestInit = {},
-  ): Promise<T> {
+  private async request<T>(path: string, schema: z.ZodType<T>, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
     if (
       init.body !== undefined &&
