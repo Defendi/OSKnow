@@ -5,6 +5,29 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.0.5] - 2026-12-24
+
+### Added
+
+#### Gestão Administrativa de Importações, Download do Original e Polling (`OSK-60`, `OSK-62`, `OSK-63`)
+- **Indicador e Download do Arquivo Original (`OSK-60`):**
+  - Exposição do campo `has_original` nos contratos de documentos (`services/core` e `web/src/domain/models.ts`) e exibição de ação dedicada para download do arquivo original diretamente no Backoffice (`web/src/presentation/backoffice-view.ts`).
+- **Polling Automático de Status de Importações (`OSK-62`):**
+  - Acompanhamento automático de progresso e atualização de estado das importações em andamento no Backoffice (`web/src/presentation/backoffice-view.ts`), refletindo conclusões e falhas sem recarregar a página.
+- **Modal Administrativo de Importações e Cancelamento (`OSK-63`):**
+  - Migração `migrations/0010_admin_import_cancellation.sql`, operações de remoção no `StorageAdapter` (`services/shared/storage/filesystem.go` e `s3.go`) e endpoints internos/administrativos (`services/core` e `services/management-api`) para inspeção, filtragem e cancelamento de jobs de importação.
+  - Novo modal **Importações** no Painel Administrativo (`web/src/presentation/admin-imports-modal.ts` e `admin-panel-modal.ts`) para monitoramento global e cancelamento controlado de importações.
+
+### Fixed
+
+#### Observabilidade RabbitMQ/5xx e Extração de PDF (`OSK-58`, `OSK-59`, `OSK-61`)
+- **Contrato de vhost e DLQ do RabbitMQ (`OSK-58`):**
+  - Corrigido o tratamento de *vhost* e contrato de inspeção/reprocessamento de filas e DLQ na `management-api` (`rabbitmq_client.go`, `ops_service.go`) e no modal de Operações (`web/src/presentation/ops-modal.ts`).
+- **Contabilização de Erros HTTP 5xx na Observabilidade (`OSK-59`):**
+  - Corrigida a instrumentação de métricas HTTP 5xx em `services/shared/metrics/metrics.go` e a agregação de taxas de erro na `management-api`.
+- **Extração de Título e Texto em Arquivos PDF (`OSK-61`):**
+  - Aprimorado o parser de PDF em `services/ingestion-workers/src/parsers/pdf.py` para extração mais fiel de título e conteúdo textual durante a ingestão de documentos.
+
 ## [1.0.4] - 2026-12-23
 
 ### Added
