@@ -167,6 +167,20 @@ func (m *memoryAuthRepo) RevokeSessionByTokenHash(_ context.Context, tokenHash s
 	return nil
 }
 
+func (m *memoryAuthRepo) RevokeUserSessions(_ context.Context, userID, exceptTokenHash string, revokedAt time.Time) error {
+	for tokenHash, sess := range m.sessions {
+		if sess.UserID != userID || sess.RevokedAt != nil {
+			continue
+		}
+		if exceptTokenHash != "" && tokenHash == exceptTokenHash {
+			continue
+		}
+		t := revokedAt
+		sess.RevokedAt = &t
+	}
+	return nil
+}
+
 func (m *memoryAuthRepo) FindOrCreateUserByOAuth(ctx context.Context, params domain.OAuthIdentityParams) (*domain.User, *domain.Workspace, error) {
 	oauthKey := params.Provider + ":" + params.ProviderUserID
 	if userID, ok := m.oauthIdentities[oauthKey]; ok {
@@ -765,5 +779,99 @@ func TestLoginLLDAP_JITAdminDemotionInactiveAndUnavailable(t *testing.T) {
 	lldapErr = domain.ErrLLDAPUnavailable
 	if _, err := svc.LoginLLDAP(ctx, LLDAPLoginInput{Username: "admin.gotryx", Password: "Admin@123456"}); !errors.Is(err, domain.ErrLLDAPUnavailable) {
 		t.Fatalf("esperava ErrLLDAPUnavailable, obteve %v", err)
+	}
+}
+
+func TestChangePassword_RevokesOtherSessions(t *testing.T) {
+	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	svc, _, _ := newTestAuthService(base)
+	ctx := context.Background()
+
+	reg, err := svc.Register(ctx, RegisterInput{
+		Email:    "sec@osknow.dev",
+		Name:     "Sec User",
+		Password: "Password123",
+	})
+	if err != nil {
+		t.Fatalf("cadastro falhou: %v", err)
+	}
+
+	login2, err := svc.Login(ctx, LoginInput{
+		Email:    "sec@osknow.dev",
+		Password: "Password123",
+	})
+	if err != nil {
+		t.Fatalf("segundo login falhou: %v", err)
+	}
+
+	// Altera senha mantendo a sessão atual (login2) e revogando a sessão antiga (reg).
+	err = svc.ChangePassword(ctx, ChangePasswordInput{
+		UserID:              reg.User.ID,
+		CurrentPassword:     "Password123",
+		NewPassword:         "NewPassword456",
+		CurrentSessionToken: login2.RawToken,
+	})
+	if err != nil {
+		t.Fatalf("ChangePassword falhou: %v", err)
+	}
+
+	if _, err := svc.GetSession(ctx, reg.RawToken); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("outra sessão deveria ter sido revogada após troca de senha, obteve %v", err)
+	}
+	if info, err := svc.GetSession(ctx, login2.RawToken); err != nil || info.User.ID != reg.User.ID {
+		t.Fatalf("sessão atual deveria permanecer válida, obteve info=%+v err=%v", info, err)
+	}
+
+	// Sem CurrentSessionToken, todas as sessões ativas são revogadas.
+	err = svc.ChangePassword(ctx, ChangePasswordInput{
+		UserID:          reg.User.ID,
+		CurrentPassword: "NewPassword456",
+		NewPassword:     "FinalPassword789",
+	})
+	if err != nil {
+		t.Fatalf("segunda troca de senha falhou: %v", err)
+	}
+	if _, err := svc.GetSession(ctx, login2.RawToken); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("todas as sessões deveriam ser revogadas quando sem sessão atual, obteve %v", err)
+	}
+}
+
+func TestLogin_InactiveAccount_ValidatesPasswordBeforeReturningInactive(t *testing.T) {
+	repo := newMemoryAuthRepo()
+	spy := &spyPasswordHasher{inner: infrastructure.NewArgon2idPasswordHasher()}
+	tokens := infrastructure.NewSecureTokenGenerator()
+	svc := NewAuthService(repo, spy, tokens)
+	ctx := context.Background()
+
+	res, err := svc.Register(ctx, RegisterInput{
+		Email:    "inativo@osknow.dev",
+		Name:     "Usuario Inativo",
+		Password: "Password123",
+	})
+	if err != nil {
+		t.Fatalf("cadastro falhou: %v", err)
+	}
+	repo.usersByID[res.User.ID].IsActive = false
+	storedHash := repo.usersByID[res.User.ID].PasswordHash
+
+	// Senha incorreta em conta inativa -> ErrInvalidCredentials (evita enumeração) e valida contra hash real.
+	_, err = svc.Login(ctx, LoginInput{
+		Email:    "inativo@osknow.dev",
+		Password: "WrongPassword1",
+	})
+	if !errors.Is(err, domain.ErrInvalidCredentials) {
+		t.Fatalf("conta inativa com senha incorreta deveria retornar ErrInvalidCredentials, obteve %v", err)
+	}
+	if spy.lastHash != storedHash {
+		t.Fatalf("esperava Verify contra hash real do usuário antes de checar IsActive")
+	}
+
+	// Senha correta em conta inativa -> ErrAccountInactive.
+	_, err = svc.Login(ctx, LoginInput{
+		Email:    "inativo@osknow.dev",
+		Password: "Password123",
+	})
+	if !errors.Is(err, domain.ErrAccountInactive) {
+		t.Fatalf("conta inativa com senha correta deveria retornar ErrAccountInactive, obteve %v", err)
 	}
 }

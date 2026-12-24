@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import hmac
 import logging
+import math
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections import OrderedDict, deque
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -18,9 +22,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from src.audit_publisher import AuditEmitter, AuditEvent, mask_credential_prefix
 from src.auth_client import AuthClient, MCPAuthError, extract_bearer_token
+from src.config import (
+    DEFAULT_MCP_ALLOWED_HOSTS,
+    DEFAULT_MCP_ALLOWED_ORIGINS,
+    DEFAULT_MCP_FORWARDED_ALLOW_IPS,
+    DEFAULT_MCP_RATE_LIMIT_RPM,
+)
 from src.internal_client import InternalServiceClient
 from src.logging_utils import clear_correlation_id, set_correlation_id
 from src.models import MCPTokenContext, clear_mcp_context, get_mcp_context, set_mcp_context
@@ -34,6 +45,100 @@ from src.observability import (
 from src.tools import MCPKnowledgeTools, MCPToolAccessError
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_rate_limit_key(scope: Scope, headers: dict[str, str]) -> str:
+    """Deriva chave de rate limit por hash do token Bearer ou IP sanitizado em scope['client']."""
+    auth_header = headers.get("authorization", "").strip()
+    if auth_header:
+        parts = auth_header.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            digest = hashlib.sha256(parts[1].strip().encode("utf-8")).hexdigest()[:32]
+            return f"tok:{digest}"
+
+    client = scope.get("client")
+    if client and len(client) >= 1 and client[0]:
+        return f"ip:{client[0]}"
+    return "ip:unknown"
+
+
+class MCPRateLimitMiddleware:
+    """Middleware ASGI de rate limiting em memória com teto máximo de entradas e TTL."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        rpm: int = DEFAULT_MCP_RATE_LIMIT_RPM,
+        window_seconds: float = 60.0,
+        max_entries: int = 10_000,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._app = app
+        self._rpm = max(0, rpm)
+        self._window_seconds = max(1.0, window_seconds)
+        self._max_entries = max(1, max_entries)
+        self._clock: Callable[[], float] = clock or time.monotonic
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+
+    def _evict_if_needed(self, now: float) -> None:
+        cutoff = now - self._window_seconds
+        expired_keys: list[str] = []
+        for key, timestamps in self._buckets.items():
+            while timestamps and timestamps[0] <= cutoff:
+                timestamps.popleft()
+            if not timestamps:
+                expired_keys.append(key)
+            else:
+                break
+        for key in expired_keys:
+            self._buckets.pop(key, None)
+
+        while len(self._buckets) >= self._max_entries:
+            self._buckets.popitem(last=False)
+
+    def _consume(self, key: str) -> tuple[bool, int]:
+        now = self._clock()
+        cutoff = now - self._window_seconds
+
+        bucket = self._buckets.get(key)
+        if bucket is not None:
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            self._buckets.move_to_end(key)
+        else:
+            if len(self._buckets) >= self._max_entries:
+                self._evict_if_needed(now)
+            bucket = deque()
+            self._buckets[key] = bucket
+
+        if len(bucket) >= self._rpm:
+            retry_after = max(1, math.ceil(self._window_seconds - (now - bucket[0])))
+            return False, retry_after
+
+        bucket.append(now)
+        return True, 0
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or self._rpm <= 0:
+            await self._app(scope, receive, send)
+            return
+
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
+        }
+        key = _extract_rate_limit_key(scope, headers)
+        allowed, retry_after = self._consume(key)
+        if not allowed:
+            logger.warning("mcp_rate_limit_exceeded", extra={"retry_after": retry_after})
+            response = JSONResponse(
+                status_code=429,
+                content={"error": "limite de requisições MCP excedido"},
+                headers={"Retry-After": str(retry_after)},
+            )
+            await response(scope, receive, send)
+            return
+
+        await self._app(scope, receive, send)
 
 
 class MCPAuthMiddleware:
@@ -110,12 +215,22 @@ def _require_context() -> MCPTokenContext:
 def create_mcp_server(
     internal_client: InternalServiceClient,
     audit_emitter: AuditEmitter | None = None,
+    allowed_hosts: Sequence[str] | None = None,
+    allowed_origins: Sequence[str] | None = None,
 ) -> FastMCP:
     """Instancia o servidor FastMCP do OSKnow com as 6 ferramentas padronizadas."""
+    resolved_hosts = list(allowed_hosts) if allowed_hosts else list(DEFAULT_MCP_ALLOWED_HOSTS)
+    resolved_origins = (
+        list(allowed_origins) if allowed_origins else list(DEFAULT_MCP_ALLOWED_ORIGINS)
+    )
     mcp = FastMCP(
         "OSKnow",
         streamable_http_path="/",
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=resolved_hosts,
+            allowed_origins=resolved_origins,
+        ),
     )
     tools = MCPKnowledgeTools(internal_client, audit_emitter=audit_emitter)
 
@@ -214,16 +329,56 @@ def create_mcp_server(
     return mcp
 
 
+def _verify_metrics_bearer(auth_header: str | None, expected_token: str) -> bool:
+    if not auth_header:
+        return False
+    parts = auth_header.strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    provided = parts[1].strip()
+    if not provided:
+        return False
+    return hmac.compare_digest(provided.encode("utf-8"), expected_token.encode("utf-8"))
+
+
 def create_asgi_app(
     auth_client: AuthClient,
     internal_client: InternalServiceClient,
     mcp_server: FastMCP | None = None,
     audit_emitter: AuditEmitter | None = None,
+    *,
+    rate_limit_rpm: int = DEFAULT_MCP_RATE_LIMIT_RPM,
+    rate_limit_max_entries: int = 10_000,
+    rate_limit_window_seconds: float = 60.0,
+    rate_limit_clock: Callable[[], float] | None = None,
+    allowed_hosts: Sequence[str] | None = None,
+    allowed_origins: Sequence[str] | None = None,
+    forwarded_allow_ips: str = DEFAULT_MCP_FORWARDED_ALLOW_IPS,
+    metrics_auth_token: str = "",
+    app_env: str = "development",
 ) -> Starlette:
-    """Monta a aplicação ASGI com /health e /mcp protegido por Token MCP."""
-    mcp = mcp_server or create_mcp_server(internal_client, audit_emitter=audit_emitter)
+    """Monta a aplicação ASGI com /health, /metrics e /mcp protegido por Token MCP e rate limit."""
+    mcp = mcp_server or create_mcp_server(
+        internal_client,
+        audit_emitter=audit_emitter,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+    )
     mcp_http_app = mcp.streamable_http_app()
-    protected_mcp = MCPAuthMiddleware(mcp_http_app, auth_client, audit_emitter=audit_emitter)
+    protected_mcp: ASGIApp = MCPAuthMiddleware(
+        mcp_http_app, auth_client, audit_emitter=audit_emitter
+    )
+    if rate_limit_rpm > 0:
+        protected_mcp = MCPRateLimitMiddleware(
+            protected_mcp,
+            rpm=rate_limit_rpm,
+            window_seconds=rate_limit_window_seconds,
+            max_entries=rate_limit_max_entries,
+            clock=rate_limit_clock,
+        )
+
+    normalized_metrics_token = metrics_auth_token.strip()
+    normalized_env = app_env.strip().lower() or "development"
 
     async def health(_request: Request) -> JSONResponse:
         auth_ok, core_ok, search_ok = await asyncio.gather(
@@ -240,7 +395,22 @@ def create_asgi_app(
         }
         return JSONResponse(status_code=200 if healthy else 503, content=payload)
 
-    async def metrics(_request: Request) -> PlainTextResponse:
+    async def metrics(request: Request) -> Response:
+        if normalized_metrics_token:
+            if not _verify_metrics_bearer(
+                request.headers.get("authorization"), normalized_metrics_token
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"error": "token de métricas ausente ou inválido"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        elif normalized_env == "production":
+            return JSONResponse(
+                status_code=403,
+                content={"error": "acesso a /metrics exige METRICS_AUTH_TOKEN em produção"},
+            )
+
         return PlainTextResponse(
             content=METRICS.render(),
             media_type="text/plain; version=0.0.4; charset=utf-8",
@@ -298,4 +468,5 @@ def create_asgi_app(
     ]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.add_middleware(_ObservabilityMiddleware)
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=forwarded_allow_ips)
     return app

@@ -226,9 +226,10 @@ func (h *ProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Request) 
 	}
 
 	err := h.service.ChangePassword(r.Context(), application.ChangePasswordInput{
-		UserID:          userID,
-		CurrentPassword: req.CurrentPassword,
-		NewPassword:     req.NewPassword,
+		UserID:              userID,
+		CurrentPassword:     req.CurrentPassword,
+		NewPassword:         req.NewPassword,
+		CurrentSessionToken: readSessionCookie(r),
 	})
 	if err != nil {
 		h.handleProfileError(w, err, "change_password")

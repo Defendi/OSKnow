@@ -19,7 +19,10 @@ import (
 )
 
 type stubProfileRepo struct {
-	users map[string]*domain.User
+	users                  map[string]*domain.User
+	revokedUserID          string
+	revokedExceptTokenHash string
+	revokeUserCalls        int
 }
 
 func (r *stubProfileRepo) CreateUserWithPersonalWorkspace(_ context.Context, _ domain.CreateUserWithWorkspaceParams) (*domain.User, *domain.Workspace, error) {
@@ -42,6 +45,12 @@ func (r *stubProfileRepo) GetSessionByTokenHash(_ context.Context, _ string, _ t
 	return nil, nil
 }
 func (r *stubProfileRepo) RevokeSessionByTokenHash(_ context.Context, _ string, _ time.Time) error {
+	return nil
+}
+func (r *stubProfileRepo) RevokeUserSessions(_ context.Context, userID, exceptTokenHash string, _ time.Time) error {
+	r.revokeUserCalls++
+	r.revokedUserID = userID
+	r.revokedExceptTokenHash = exceptTokenHash
 	return nil
 }
 func (r *stubProfileRepo) FindOrCreateUserByOAuth(_ context.Context, _ domain.OAuthIdentityParams) (*domain.User, *domain.Workspace, error) {
@@ -254,9 +263,10 @@ func TestProfile_ChangePassword_LocalAndSSO(t *testing.T) {
 		t.Fatalf("esperava 401 para senha atual incorreta, obtido %d", recWrong.Code)
 	}
 
-	// Conta local com senha atual correta atualiza hash com sucesso
+	// Conta local com senha atual correta atualiza hash com sucesso e revoga demais sessões preservando o cookie atual
 	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/me/password", strings.NewReader(`{"current_password":"SenhaAtual123","new_password":"NovaSenha456"}`))
 	reqOK.Header.Set("X-User-ID", "local-1")
+	reqOK.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "current-session-token"})
 	recOK := httptest.NewRecorder()
 	router.ServeHTTP(recOK, reqOK)
 	if recOK.Code != http.StatusOK {
@@ -266,6 +276,10 @@ func TestProfile_ChangePassword_LocalAndSSO(t *testing.T) {
 	ok, err := hasher.Verify("NovaSenha456", repo.users["local-1"].PasswordHash)
 	if err != nil || !ok {
 		t.Fatalf("nova senha deveria validar contra hash atualizado (ok=%v, err=%v)", ok, err)
+	}
+	if repo.revokeUserCalls != 1 || repo.revokedUserID != "local-1" || repo.revokedExceptTokenHash == "" {
+		t.Fatalf("esperava revogação das demais sessões do usuário preservando sessão atual: calls=%d user=%q exceptHash=%q",
+			repo.revokeUserCalls, repo.revokedUserID, repo.revokedExceptTokenHash)
 	}
 }
 

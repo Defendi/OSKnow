@@ -84,3 +84,44 @@ async def test_mcp_tool_metrics_and_internal_traceparent_propagation() -> None:
         body = client.get("/metrics").text
         assert 'mcp_tool_calls_total{outcome="sucesso",tool="list_collections"}' in body
         assert "osk_mcp_" not in body
+
+
+def test_metrics_endpoint_enforces_bearer_token_and_production_policy() -> None:
+    def _ok_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={})
+
+    auth_client = AuthClient("http://auth:8081", transport=httpx.MockTransport(_ok_handler))
+    internal = InternalServiceClient(
+        "http://core:8082",
+        "http://search-service:8085",
+        core_transport=httpx.MockTransport(_ok_handler),
+        search_transport=httpx.MockTransport(_ok_handler),
+    )
+
+    # 1. Com METRICS_AUTH_TOKEN configurado -> exige Bearer exato
+    app_with_token = create_asgi_app(
+        auth_client=auth_client,
+        internal_client=internal,
+        metrics_auth_token="metrics-secret-123",
+    )
+    with TestClient(app_with_token) as client:
+        assert client.get("/metrics").status_code == 401
+        assert (
+            client.get("/metrics", headers={"Authorization": "Bearer wrong-token"}).status_code
+            == 401
+        )
+        ok_resp = client.get(
+            "/metrics", headers={"Authorization": "Bearer metrics-secret-123"}
+        )
+        assert ok_resp.status_code == 200
+        assert "http_requests_total" in ok_resp.text
+
+    # 2. Em produção sem METRICS_AUTH_TOKEN -> fail-closed (403)
+    app_prod_no_token = create_asgi_app(
+        auth_client=auth_client,
+        internal_client=internal,
+        metrics_auth_token="",
+        app_env="production",
+    )
+    with TestClient(app_prod_no_token) as client:
+        assert client.get("/metrics").status_code == 403

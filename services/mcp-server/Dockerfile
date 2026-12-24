@@ -1,16 +1,20 @@
 FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+COPY --from=ghcr.io/astral-sh/uv:0.8.8 /uv /uvx /usr/local/bin/
 
 WORKDIR /build
 
-COPY services/mcp-server/pyproject.toml ./
-COPY services/mcp-server/src ./src
+COPY services/mcp-server/pyproject.toml services/mcp-server/uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
-RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
-    && /opt/venv/bin/pip install --no-cache-dir .
+COPY services/mcp-server/src ./src
+RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.12-slim AS runtime
 

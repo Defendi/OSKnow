@@ -1,6 +1,7 @@
 package infrastructure
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -58,5 +59,69 @@ func TestTokenBucketLimiter_IsolatedWorkspacesAndCredentials(t *testing.T) {
 
 	if d := limiter.Check("ws-a", "apikey:key-1"); !d.Allowed {
 		t.Fatalf("esperava liberação após refill de 2s, obtido %+v", d)
+	}
+}
+
+func TestTokenBucketLimiter_TTLEvictionAndMaxEntries(t *testing.T) {
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+
+	limiter := NewTokenBucketLimiter(RateLimitConfig{
+		WorkspaceRPM:    60,
+		WorkspaceBurst:  5,
+		CredentialRPM:   60,
+		CredentialBurst: 5,
+		IdleTTL:         5 * time.Minute,
+		MaxEntries:      10,
+		Now:             clock,
+	})
+
+	// Insere 25 chaves distintas; o mapa nunca pode ultrapassar MaxEntries=10.
+	for i := 0; i < 25; i++ {
+		mu.Lock()
+		now = now.Add(time.Second)
+		mu.Unlock()
+
+		d := limiter.Check("", fmt.Sprintf("ip:198.51.100.%d", i))
+		if !d.Allowed {
+			t.Fatalf("requisição inicial %d deveria ser permitida", i)
+		}
+		if got := limiter.Len(); got > 10 {
+			t.Fatalf("teto MaxEntries violado: len=%d > 10", got)
+		}
+	}
+
+	// Avança além do IdleTTL (6m): todos os baldes antigos devem ser removidos ao inserir nova chave.
+	mu.Lock()
+	now = now.Add(6 * time.Minute)
+	mu.Unlock()
+
+	if d := limiter.Check("", "ip:203.0.113.1"); !d.Allowed {
+		t.Fatalf("esperava permissão para nova chave após TTL")
+	}
+	if got := limiter.Len(); got != 1 {
+		t.Fatalf("esperava apenas 1 balde ativo após expiração por TTL, obtido %d", got)
+	}
+
+	// Teste de concorrência para validar ausência de data races sob eviction.
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				_ = limiter.Check("", fmt.Sprintf("ip:10.%d.0.%d", id, i))
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	if got := limiter.Len(); got > 10 {
+		t.Fatalf("teto MaxEntries violado sob concorrência: len=%d > 10", got)
 	}
 }

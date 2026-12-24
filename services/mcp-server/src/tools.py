@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from src.audit_publisher import AuditEmitter, AuditEvent
 from src.internal_client import InternalServiceClient, InternalServiceError
 from src.models import MCPTokenContext
 from src.observability import METRICS
+
+
+def _validate_uuid(value: str, field_name: str) -> str:
+    """Valida e normaliza um identificador UUID antes de interpolá-lo em URLs internas."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} inválido: deve ser um UUID válido")
+    cleaned = value.strip()
+    try:
+        return str(uuid.UUID(cleaned))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValueError(f"{field_name} inválido: deve ser um UUID válido") from exc
+
+
+def _validate_version(version: int) -> int:
+    """Valida que o número de versão de documento é um inteiro >= 1."""
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise ValueError("version inválido: deve ser um número inteiro maior ou igual a 1")
+    return version
 
 
 class MCPToolAccessError(PermissionError):
@@ -201,6 +220,9 @@ class MCPKnowledgeTools:
         limit = max(1, min(limit, 50))
         offset = max(0, offset)
 
+        if notebook_id is not None:
+            notebook_id = _validate_uuid(notebook_id, "notebook_id")
+
         notebooks_map = await self._load_notebooks_map(context)
         if notebook_id:
             nb_info = notebooks_map.get(notebook_id)
@@ -283,6 +305,7 @@ class MCPKnowledgeTools:
         offset: int = 0,
     ) -> dict[str, Any]:
         """Executa busca restrita a uma coleção validando escopo do Token MCP."""
+        collection_id = _validate_uuid(collection_id, "collection_id")
         limit = max(1, min(limit, 50))
         offset = max(0, offset)
 
@@ -297,29 +320,35 @@ class MCPKnowledgeTools:
             )
             raise MCPToolAccessError("forbidden", "coleção fora do escopo do token MCP")
 
+        search_payload: dict[str, Any] = {
+            "query": query,
+            "mode": mode,
+            "collection_id": collection_id,
+            "limit": limit if not _is_scoped(context) else 100,
+            "offset": 0 if _is_scoped(context) else offset,
+        }
         resp = await self._client.post_search(
             context,
             f"/api/v1/workspaces/{context.workspace_id}/search",
-            {
-                "query": query,
-                "mode": mode,
-                "collection_id": collection_id,
-                "limit": limit,
-                "offset": offset,
-            },
+            search_payload,
         )
         raw_items = list(resp.get("items") or [])
-        formatted = [
-            self._format_search_hit(item)
-            for item in raw_items
-            if _is_notebook_allowed(
-                context,
-                str(item.get("notebook_id", "")),
-                collection_id,
-            )
-        ]
-        total = int(resp.get("total", len(formatted)))
-        has_more = (offset + len(formatted)) < total
+        if _is_scoped(context):
+            scoped_items = [
+                self._format_search_hit(item)
+                for item in raw_items
+                if _is_notebook_allowed(
+                    context,
+                    str(item.get("notebook_id", "")),
+                    collection_id,
+                )
+            ]
+            page, total, has_more = _paginate(scoped_items, limit, offset)
+        else:
+            page = [self._format_search_hit(item) for item in raw_items]
+            total = int(resp.get("total", len(page)))
+            has_more = (offset + len(page)) < total
+
         self._emit_audit(
             context,
             action="search_by_collection",
@@ -332,7 +361,7 @@ class MCPKnowledgeTools:
             "collection_id": collection_id,
             "mode": resp.get("mode", mode),
             "query": query,
-            "items": formatted,
+            "items": page,
             "total": total,
             "limit": limit,
             "offset": offset,
@@ -345,6 +374,7 @@ class MCPKnowledgeTools:
         document_id: str,
     ) -> dict[str, Any]:
         """Obtém metadados do documento com proveniência validando escopo do Token MCP."""
+        document_id = _validate_uuid(document_id, "document_id")
         try:
             doc, collection_id = await self._fetch_authorized_document(context, document_id)
         except MCPToolAccessError:
@@ -386,6 +416,9 @@ class MCPKnowledgeTools:
         offset: int = 0,
     ) -> dict[str, Any]:
         """Obtém conteúdo processado paginado/fatiado com proveniência e versão."""
+        document_id = _validate_uuid(document_id, "document_id")
+        if version is not None:
+            version = _validate_version(version)
         max_chars = max(1, min(max_chars, 100000))
         offset = max(0, offset)
 
@@ -453,6 +486,7 @@ class MCPKnowledgeTools:
         offset: int = 0,
     ) -> dict[str, Any]:
         """Lista relacionamentos omitindo documentos fora do escopo do Token MCP."""
+        document_id = _validate_uuid(document_id, "document_id")
         limit = max(1, min(limit, 100))
         offset = max(0, offset)
 
@@ -478,8 +512,12 @@ class MCPKnowledgeTools:
         for rel in relations:
             source_id = str(rel.get("source_document_id", ""))
             target_id = str(rel.get("target_document_id", ""))
-            related_id = target_id if source_id == document_id else source_id
-            if not related_id:
+            raw_related_id = target_id if source_id == document_id else source_id
+            if not raw_related_id:
+                continue
+            try:
+                related_id = _validate_uuid(raw_related_id, "related_id")
+            except ValueError:
                 continue
 
             try:
@@ -541,6 +579,7 @@ class MCPKnowledgeTools:
         context: MCPTokenContext,
         document_id: str,
     ) -> tuple[dict[str, Any], str]:
+        document_id = _validate_uuid(document_id, "document_id")
         try:
             doc_resp = await self._client.get_core(
                 context,

@@ -3,6 +3,7 @@ package infrastructure
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/osknow/osknow/services/gateway/internal/domain"
@@ -13,6 +14,9 @@ const (
 	DefaultWorkspaceBurst  = 30
 	DefaultCredentialRPM   = 60
 	DefaultCredentialBurst = 20
+	DefaultBucketIdleTTL   = 15 * time.Minute
+	DefaultMaxEntries      = 50000
+	defaultSweepInterval   = 1 * time.Minute
 )
 
 // RateLimitConfig define os limites independentes por workspace e por credencial/sessão.
@@ -21,21 +25,28 @@ type RateLimitConfig struct {
 	WorkspaceBurst  int
 	CredentialRPM   int
 	CredentialBurst int
+	IdleTTL         time.Duration
+	MaxEntries      int
 	Now             func() time.Time
 }
 
 type tokenBucket struct {
-	mu         sync.Mutex
-	tokens     float64
-	lastRefill time.Time
+	mu           sync.Mutex
+	tokens       float64
+	lastRefill   time.Time
+	lastSeenNano atomic.Int64
 }
 
 // TokenBucketLimiter aplica rate limiting in-memory thread-safe com baldes isolados por chave.
 type TokenBucketLimiter struct {
-	cfg     RateLimitConfig
-	nowFn   func() time.Time
-	mu      sync.RWMutex
-	buckets map[string]*tokenBucket
+	cfg           RateLimitConfig
+	nowFn         func() time.Time
+	idleTTL       time.Duration
+	maxEntries    int
+	sweepInterval time.Duration
+	mu            sync.RWMutex
+	lastSweep     time.Time
+	buckets       map[string]*tokenBucket
 }
 
 // NewTokenBucketLimiter instancia o rate limiter com defaults saudáveis para valores ausentes.
@@ -52,15 +63,36 @@ func NewTokenBucketLimiter(cfg RateLimitConfig) *TokenBucketLimiter {
 	if cfg.CredentialBurst <= 0 {
 		cfg.CredentialBurst = DefaultCredentialBurst
 	}
+	if cfg.IdleTTL <= 0 {
+		cfg.IdleTTL = DefaultBucketIdleTTL
+	}
+	if cfg.MaxEntries <= 0 {
+		cfg.MaxEntries = DefaultMaxEntries
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &TokenBucketLimiter{
-		cfg:     cfg,
-		nowFn:   nowFn,
-		buckets: make(map[string]*tokenBucket),
+	sweepInterval := defaultSweepInterval
+	if cfg.IdleTTL < sweepInterval {
+		sweepInterval = cfg.IdleTTL
 	}
+	return &TokenBucketLimiter{
+		cfg:           cfg,
+		nowFn:         nowFn,
+		idleTTL:       cfg.IdleTTL,
+		maxEntries:    cfg.MaxEntries,
+		sweepInterval: sweepInterval,
+		lastSweep:     nowFn(),
+		buckets:       make(map[string]*tokenBucket),
+	}
+}
+
+// Len retorna a quantidade atual de baldes ativos em memória.
+func (l *TokenBucketLimiter) Len() int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return len(l.buckets)
 }
 
 // Check avalia sequencialmente o balde da credencial e o balde do workspace de forma isolada.
@@ -149,22 +181,79 @@ func (l *TokenBucketLimiter) allow(key string, rpm, burst int, scope string) dom
 }
 
 func (l *TokenBucketLimiter) getOrCreateBucket(key string, burst int, now time.Time) *tokenBucket {
+	nowNano := now.UnixNano()
+
 	l.mu.RLock()
 	b, ok := l.buckets[key]
-	l.mu.RUnlock()
 	if ok {
+		b.lastSeenNano.Store(nowNano)
+		l.mu.RUnlock()
 		return b
 	}
+	l.mu.RUnlock()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if b, ok = l.buckets[key]; ok {
+		b.lastSeenNano.Store(nowNano)
 		return b
 	}
+
+	if now.Sub(l.lastSweep) >= l.sweepInterval || len(l.buckets) >= l.maxEntries {
+		l.evictExpiredLocked(nowNano)
+		l.lastSweep = now
+	}
+	if len(l.buckets) >= l.maxEntries {
+		l.evictOldestLocked()
+	}
+
 	b = &tokenBucket{
 		tokens:     float64(burst),
 		lastRefill: now,
 	}
+	b.lastSeenNano.Store(nowNano)
 	l.buckets[key] = b
 	return b
+}
+
+func (l *TokenBucketLimiter) evictExpiredLocked(nowNano int64) {
+	ttlNano := l.idleTTL.Nanoseconds()
+	for k, b := range l.buckets {
+		if nowNano-b.lastSeenNano.Load() >= ttlNano {
+			delete(l.buckets, k)
+		}
+	}
+}
+
+func (l *TokenBucketLimiter) evictOldestLocked() {
+	if len(l.buckets) < l.maxEntries {
+		return
+	}
+	// Remove o lote mais antigo (até 10% do teto, mínimo 1) para amortizar remoções sob alta cardinalidade.
+	toEvict := l.maxEntries / 10
+	if toEvict < 1 {
+		toEvict = 1
+	}
+	excess := len(l.buckets) - l.maxEntries + 1
+	if excess > toEvict {
+		toEvict = excess
+	}
+	for i := 0; i < toEvict && len(l.buckets) > 0; i++ {
+		var (
+			oldestKey  string
+			oldestSeen int64
+			first      = true
+		)
+		for k, b := range l.buckets {
+			seen := b.lastSeenNano.Load()
+			if first || seen < oldestSeen {
+				oldestKey = k
+				oldestSeen = seen
+				first = false
+			}
+		}
+		if !first {
+			delete(l.buckets, oldestKey)
+		}
+	}
 }

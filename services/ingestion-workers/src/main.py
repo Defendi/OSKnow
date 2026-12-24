@@ -89,6 +89,7 @@ def main() -> None:
             settings.rabbitmq_url, settings.webhook_queue_name
         ),
         poll_seconds=settings.url_recapture_poll_seconds,
+        max_recapture_bytes=settings.max_recapture_bytes,
     )
 
     ingestion_thread = threading.Thread(

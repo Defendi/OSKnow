@@ -112,3 +112,47 @@ async def test_internal_service_client_injects_identity_headers() -> None:
         assert hdrs["x-user-id"] == "usr-1"
         assert hdrs["x-tenant-id"] == "ws-1"
         assert hdrs["x-correlation-id"] == "corr-xyz"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/api/v1/workspaces/ws-1/documents/../../ws-2/documents/1",
+        "/api/v1/workspaces/ws-1/documents/%2e%2e/secret",
+        "/api/v1/workspaces/ws-1/documents/%2E%2E/secret",
+        "/api/v1/workspaces/ws-1\\documents\\1",
+        "/api/v1/workspaces/ws-1/documents/%5csecret",
+        "/api/v1/workspaces/other-ws/collections",
+        "api/v1/workspaces/ws-1/collections",
+    ],
+)
+async def test_internal_service_client_rejects_traversal_and_cross_workspace_paths(
+    bad_path: str,
+) -> None:
+    called = False
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, json={})
+
+    internal = InternalServiceClient(
+        core_service_url="http://core:8082",
+        search_service_url="http://search-service:8085",
+        core_transport=httpx.MockTransport(_handler),
+        search_transport=httpx.MockTransport(_handler),
+    )
+    ctx = MCPTokenContext(
+        valid=True,
+        token_id="tok-1",
+        workspace_id="ws-1",
+        user_id="usr-1",
+        read_only=True,
+        effective_scopes=MCPTokenScopes(),
+        correlation_id="corr-1",
+    )
+
+    with pytest.raises(ValueError):
+        await internal.get_core(ctx, bad_path)
+    assert called is False

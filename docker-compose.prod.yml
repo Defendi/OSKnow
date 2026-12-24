@@ -4,6 +4,12 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "5"
 
+x-security-hardening: &security-hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -36,6 +42,7 @@ services:
           memory: 256M
 
   core:
+    <<: *security-hardening
     image: gotryx/osknow-core:latest
     build:
       context: .
@@ -56,7 +63,7 @@ services:
       TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-30}
       SSRF_ALLOWLIST: ${SSRF_ALLOWLIST:-}
       WEBHOOK_ALLOWED_INTERNAL_HOSTS: ${WEBHOOK_ALLOWED_INTERNAL_HOSTS:-}
-      WEBHOOK_SECRET_ENCRYPTION_KEY: ${WEBHOOK_SECRET_ENCRYPTION_KEY:-${SESSION_SECRET}}
+      WEBHOOK_SECRET_ENCRYPTION_KEY: ${WEBHOOK_SECRET_ENCRYPTION_KEY:?WEBHOOK_SECRET_ENCRYPTION_KEY is required}
       WEBHOOK_QUEUE_NAME: ${WEBHOOK_QUEUE_NAME:-osknow.webhooks.dispatch}
     volumes:
       - osknow_library_data:/var/lib/osknow/library
@@ -84,6 +91,7 @@ services:
           memory: 64M
 
   auth:
+    <<: *security-hardening
     image: gotryx/osknow-auth:latest
     build:
       context: .
@@ -104,7 +112,7 @@ services:
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
       LLDAP_ENABLED: ${LLDAP_ENABLED:-true}
       LOCAL_AUTH_ENABLED: ${LOCAL_AUTH_ENABLED:-true}
-      LOCAL_REGISTRATION_ENABLED: ${LOCAL_REGISTRATION_ENABLED:-true}
+      LOCAL_REGISTRATION_ENABLED: ${LOCAL_REGISTRATION_ENABLED:-false}
       GOOGLE_AUTH_ENABLED: ${GOOGLE_AUTH_ENABLED:-true}
       LLDAP_URL: ${LLDAP_URL:-ldap://lldap:3890}
       LLDAP_BASE_DN: ${LLDAP_BASE_DN:-dc=gotryx,dc=com,dc=br}
@@ -138,6 +146,7 @@ services:
           memory: 64M
 
   search-service:
+    <<: *security-hardening
     image: gotryx/osknow-search-service:latest
     build:
       context: .
@@ -178,6 +187,7 @@ services:
           memory: 128M
 
   ingestion-workers:
+    <<: *security-hardening
     image: gotryx/osknow-ingestion-workers:latest
     build:
       context: .
@@ -198,10 +208,11 @@ services:
       PREFETCH_COUNT: ${PREFETCH_COUNT:-1}
       HEALTH_PORT: 8084
       WEBHOOK_QUEUE_NAME: ${WEBHOOK_QUEUE_NAME:-osknow.webhooks.dispatch}
-      WEBHOOK_SECRET_ENCRYPTION_KEY: ${WEBHOOK_SECRET_ENCRYPTION_KEY:-${SESSION_SECRET}}
+      WEBHOOK_SECRET_ENCRYPTION_KEY: ${WEBHOOK_SECRET_ENCRYPTION_KEY:?WEBHOOK_SECRET_ENCRYPTION_KEY is required}
       SSRF_ALLOWLIST: ${SSRF_ALLOWLIST:-}
       WEBHOOK_ALLOWED_INTERNAL_HOSTS: ${WEBHOOK_ALLOWED_INTERNAL_HOSTS:-}
       URL_RECAPTURE_POLL_SECONDS: ${URL_RECAPTURE_POLL_SECONDS:-60}
+      MAX_RECAPTURE_BYTES: ${MAX_RECAPTURE_BYTES:-5242880}
     volumes:
       - osknow_library_data:/var/lib/osknow/library
     depends_on:
@@ -228,6 +239,7 @@ services:
           memory: 128M
 
   audit-service:
+    <<: *security-hardening
     image: gotryx/osknow-audit-service:latest
     build:
       context: .
@@ -267,6 +279,7 @@ services:
           memory: 64M
 
   web-backoffice:
+    <<: *security-hardening
     image: gotryx/osknow-web-backoffice:latest
     build:
       context: ./web
@@ -274,10 +287,15 @@ services:
     container_name: osknow-web-backoffice
     restart: on-failure:5
     logging: *default-logging
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
     ports:
-      - "127.0.0.1:${OSKNOW_WEB_PORT:-13000}:80"
+      - "127.0.0.1:${OSKNOW_WEB_PORT:-13000}:8080"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -296,6 +314,7 @@ services:
           memory: 32M
 
   gateway:
+    <<: *security-hardening
     image: gotryx/osknow-gateway:latest
     build:
       context: .
@@ -313,9 +332,11 @@ services:
       SEARCH_SERVICE_URL: http://osknow-search-service:8085
       AUDIT_SERVICE_URL: http://osknow-audit-service:8087
       MANAGEMENT_API_URL: http://osknow-management-api:8083
-      WEB_BACKOFFICE_URL: http://osknow-web-backoffice:80
+      WEB_BACKOFFICE_URL: http://osknow-web-backoffice:8080
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET obrigatorio}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:-}
       RATE_LIMIT_WORKSPACE_RPM: ${RATE_LIMIT_WORKSPACE_RPM:-120}
       RATE_LIMIT_WORKSPACE_BURST: ${RATE_LIMIT_WORKSPACE_BURST:-30}
       RATE_LIMIT_CREDENTIAL_RPM: ${RATE_LIMIT_CREDENTIAL_RPM:-60}
@@ -328,7 +349,7 @@ services:
       APP_SUPPORT_URL: ${APP_SUPPORT_URL:-}
       CORPORATE_AUTH_LABEL: ${CORPORATE_AUTH_LABEL:-Conta Corporativa}
       LOCAL_AUTH_ENABLED: ${LOCAL_AUTH_ENABLED:-true}
-      LOCAL_REGISTRATION_ENABLED: ${LOCAL_REGISTRATION_ENABLED:-true}
+      LOCAL_REGISTRATION_ENABLED: ${LOCAL_REGISTRATION_ENABLED:-false}
       GOOGLE_AUTH_ENABLED: ${GOOGLE_AUTH_ENABLED:-true}
       LLDAP_ENABLED: ${LLDAP_ENABLED:-true}
       DEFAULT_WORKSPACE_MAX_DOCUMENTS: ${DEFAULT_WORKSPACE_MAX_DOCUMENTS:-100}
@@ -376,6 +397,7 @@ services:
           memory: 64M
 
   management-api:
+    <<: *security-hardening
     image: gotryx/osknow-management-api:latest
     build:
       context: .
@@ -428,6 +450,7 @@ services:
           memory: 64M
 
   mcp-server:
+    <<: *security-hardening
     image: gotryx/osknow-mcp-server:latest
     build:
       context: .
@@ -442,6 +465,11 @@ services:
       AUTH_SERVICE_URL: http://osknow-auth:8081
       CORE_SERVICE_URL: http://osknow-core:8082
       SEARCH_SERVICE_URL: http://osknow-search-service:8085
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_FORWARDED_ALLOW_IPS: ${MCP_FORWARDED_ALLOW_IPS:-}
+      MCP_RATE_LIMIT_RPM: ${MCP_RATE_LIMIT_RPM:-120}
+      METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:-}
     ports:
       - "127.0.0.1:${OSKNOW_MCP_PORT:-18086}:8086"
     depends_on:

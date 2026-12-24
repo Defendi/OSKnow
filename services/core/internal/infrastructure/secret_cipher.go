@@ -14,16 +14,39 @@ import (
 	"strings"
 )
 
-const cipherPrefix = "enc:v1:"
+const (
+	cipherPrefix            = "enc:v1:"
+	devWebhookEncryptionKey = "osknow-dev-webhook-encryption-key"
+	minProductionKeyLen     = 32
+)
 
 // SecretCipher cifra e decifra segredos de webhook em repouso usando AES-256-GCM.
 type SecretCipher struct {
 	key []byte
 }
 
-// NewSecretCipherFromEnv inicializa a cifra a partir de WEBHOOK_SECRET_ENCRYPTION_KEY, WEBHOOK_SECRET_KEY ou SESSION_SECRET.
+// NewSecretCipherFromEnv inicializa a cifra a partir de WEBHOOK_SECRET_ENCRYPTION_KEY.
+// Em APP_ENV=production exige chave dedicada válida (>= 32 chars, diferente do default dev e de SESSION_SECRET).
 func NewSecretCipherFromEnv() (*SecretCipher, error) {
+	appEnv := strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
 	raw := strings.TrimSpace(os.Getenv("WEBHOOK_SECRET_ENCRYPTION_KEY"))
+
+	if appEnv == "production" {
+		if raw == "" {
+			return nil, errors.New("WEBHOOK_SECRET_ENCRYPTION_KEY é obrigatória em produção")
+		}
+		if len(raw) < minProductionKeyLen {
+			return nil, errors.New("WEBHOOK_SECRET_ENCRYPTION_KEY deve ter ao menos 32 caracteres em produção")
+		}
+		if raw == devWebhookEncryptionKey {
+			return nil, errors.New("WEBHOOK_SECRET_ENCRYPTION_KEY não pode usar a chave padrão de desenvolvimento em produção")
+		}
+		if sessionSecret := strings.TrimSpace(os.Getenv("SESSION_SECRET")); sessionSecret != "" && raw == sessionSecret {
+			return nil, errors.New("WEBHOOK_SECRET_ENCRYPTION_KEY não pode ser igual a SESSION_SECRET em produção")
+		}
+		return NewSecretCipher(raw)
+	}
+
 	if raw == "" {
 		raw = strings.TrimSpace(os.Getenv("WEBHOOK_SECRET_KEY"))
 	}
@@ -31,7 +54,7 @@ func NewSecretCipherFromEnv() (*SecretCipher, error) {
 		raw = strings.TrimSpace(os.Getenv("SESSION_SECRET"))
 	}
 	if raw == "" {
-		raw = "osknow-dev-webhook-encryption-key"
+		raw = devWebhookEncryptionKey
 	}
 	return NewSecretCipher(raw)
 }

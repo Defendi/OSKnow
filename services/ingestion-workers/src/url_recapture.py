@@ -18,9 +18,19 @@ import psycopg
 from bs4 import BeautifulSoup
 from markdownify import markdownify
 
-from src.ssrf import SSRFBlockedError, SSRFValidator
+from src.config import DEFAULT_MAX_RECAPTURE_BYTES
+from src.ssrf import (
+    SSRFBlockedError,
+    SSRFValidator,
+    build_pinned_request_target,
+    create_ssrf_safe_client,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class ResponseTooLargeError(ValueError):
+    """Erro levantado quando o corpo da resposta ultrapassa o limite máximo configurado."""
 
 
 @dataclass(frozen=True)
@@ -252,16 +262,20 @@ class URLRecaptureScheduler:
         webhook_publisher: WebhookEventPublisherProtocol | None = None,
         http_client: httpx.Client | None = None,
         poll_seconds: float = 60.0,
+        max_recapture_bytes: int = DEFAULT_MAX_RECAPTURE_BYTES,
     ) -> None:
+        if max_recapture_bytes < 1:
+            raise ValueError("max_recapture_bytes deve ser maior ou igual a 1")
         self._repo = repository
         self._ssrf = ssrf_validator
         self._webhook_pub = webhook_publisher
-        self._client = http_client or httpx.Client(
+        self._client = http_client or create_ssrf_safe_client(
+            ssrf_validator,
             timeout=15.0,
-            follow_redirects=False,
             headers={"User-Agent": "OSKnow-Recapture/1.2"},
         )
         self._poll_seconds = max(5.0, poll_seconds)
+        self._max_recapture_bytes = max_recapture_bytes
         self._stop_event = threading.Event()
 
     def stop(self) -> None:
@@ -299,14 +313,42 @@ class URLRecaptureScheduler:
             return
 
         try:
-            self._ssrf.validate_url(sched.source_url)
-            resp = self._client.get(sched.source_url)
-            resp.raise_for_status()
-            content_type = resp.headers.get("content-type", "").lower()
-            if "html" in content_type or "<html" in resp.text[:512].lower():
-                extracted = extract_markdown_from_html(resp.text)
+            validation = self._ssrf.validate_url(sched.source_url)
+            pinned_url, pinned_headers, extensions = build_pinned_request_target(validation)
+            with self._client.stream(
+                "GET",
+                pinned_url,
+                headers=pinned_headers,
+                extensions=extensions,
+            ) as resp:
+                resp.raise_for_status()
+                content_length_raw = resp.headers.get("content-length", "").strip()
+                if (
+                    content_length_raw.isdigit()
+                    and int(content_length_raw) > self._max_recapture_bytes
+                ):
+                    raise ResponseTooLargeError(
+                        f"resposta excedeu o limite máximo de {self._max_recapture_bytes} bytes"
+                    )
+
+                buf = bytearray()
+                for chunk in resp.iter_bytes(chunk_size=16384):
+                    if not chunk:
+                        continue
+                    if len(buf) + len(chunk) > self._max_recapture_bytes:
+                        raise ResponseTooLargeError(
+                            f"resposta excedeu o limite máximo de {self._max_recapture_bytes} bytes"
+                        )
+                    buf.extend(chunk)
+
+                encoding = resp.encoding or "utf-8"
+                body_text = bytes(buf).decode(encoding, errors="replace")
+                content_type = resp.headers.get("content-type", "").lower()
+
+            if "html" in content_type or "<html" in body_text[:512].lower():
+                extracted = extract_markdown_from_html(body_text)
             else:
-                extracted = resp.text.strip()
+                extracted = body_text.strip()
         except SSRFBlockedError as exc:
             self._repo.update_schedule_run(
                 sched.schedule_id,

@@ -7,7 +7,10 @@ import os
 import socket
 from collections.abc import Callable
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import urlparse, urlsplit, urlunsplit
+
+import httpx
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -169,3 +172,95 @@ class SSRFValidator:
             return True
 
         return any(addr.version == net.version and addr in net for net in BLOCKED_NETWORKS)
+
+
+def _format_host_for_netloc(host: str) -> str:
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
+
+
+def build_pinned_request_target(
+    validation: SSRFValidationResult,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Constrói URL com IP fixado (DNS pinning), header Host original e SNI para HTTPS."""
+    if not validation.pinned_ip:
+        return validation.url, {}, {}
+
+    parsed = urlsplit(validation.url)
+    original_host = validation.host
+    pinned_ip = validation.pinned_ip
+    port = parsed.port
+
+    host_header = _format_host_for_netloc(original_host)
+    if port is not None:
+        host_header = f"{host_header}:{port}"
+
+    pinned_netloc = _format_host_for_netloc(pinned_ip)
+    if port is not None:
+        pinned_netloc = f"{pinned_netloc}:{port}"
+
+    if parsed.username is not None:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo = f"{userinfo}:{parsed.password}"
+        pinned_netloc = f"{userinfo}@{pinned_netloc}"
+
+    pinned_url = urlunsplit((parsed.scheme, pinned_netloc, parsed.path, parsed.query, ""))
+    extensions: dict[str, Any] = {}
+    if parsed.scheme.lower() == "https":
+        extensions["sni_hostname"] = original_host.encode("idna")
+
+    return pinned_url, {"Host": host_header}, extensions
+
+
+class SSRFPinnedTransport(httpx.BaseTransport):
+    """Transporte httpx com validação anti-SSRF e DNS pinning sem segunda resolução DNS."""
+
+    def __init__(
+        self,
+        validator: SSRFValidator,
+        inner_transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._validator = validator
+        self._inner = inner_transport or httpx.HTTPTransport()
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        validation = self._validator.validate_url(str(request.url))
+        if not validation.pinned_ip or request.url.host == validation.pinned_ip:
+            return self._inner.handle_request(request)
+
+        pinned_url, extra_headers, extra_extensions = build_pinned_request_target(validation)
+        merged_headers = httpx.Headers(request.headers)
+        for key, value in extra_headers.items():
+            merged_headers[key] = value
+        merged_extensions = dict(request.extensions)
+        merged_extensions.update(extra_extensions)
+
+        pinned_request = httpx.Request(
+            method=request.method,
+            url=pinned_url,
+            headers=merged_headers,
+            stream=request.stream,
+            extensions=merged_extensions,
+        )
+        return self._inner.handle_request(pinned_request)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+def create_ssrf_safe_client(
+    validator: SSRFValidator,
+    *,
+    timeout: float = 10.0,
+    headers: dict[str, str] | None = None,
+    inner_transport: httpx.BaseTransport | None = None,
+) -> httpx.Client:
+    """Cria cliente httpx com DNS pinning anti-SSRF e follow_redirects=False."""
+    return httpx.Client(
+        transport=SSRFPinnedTransport(validator, inner_transport=inner_transport),
+        timeout=timeout,
+        follow_redirects=False,
+        headers=headers,
+    )

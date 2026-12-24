@@ -36,6 +36,12 @@ def main() -> None:
         auth_client=auth_client,
         internal_client=internal_client,
         audit_emitter=audit_publisher,
+        rate_limit_rpm=settings.mcp_rate_limit_rpm,
+        allowed_hosts=settings.mcp_allowed_hosts,
+        allowed_origins=settings.mcp_allowed_origins,
+        forwarded_allow_ips=settings.mcp_forwarded_allow_ips,
+        metrics_auth_token=settings.metrics_auth_token,
+        app_env=settings.app_env,
     )
     try:
         uvicorn.run(
@@ -44,6 +50,8 @@ def main() -> None:
             port=settings.port,
             log_config=None,
             access_log=False,
+            proxy_headers=True,
+            forwarded_allow_ips=settings.mcp_forwarded_allow_ips,
         )
     finally:
         audit_publisher.stop()

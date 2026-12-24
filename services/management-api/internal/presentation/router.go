@@ -190,6 +190,8 @@ func opsDLQPeekHandler(ops *application.OpsService) http.HandlerFunc {
 	}
 }
 
+const maxDLQReprocessBodyBytes = 64 << 10 // 64 KiB
+
 func opsDLQReprocessHandler(ops *application.OpsService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -198,8 +200,14 @@ func opsDLQReprocessHandler(ops *application.OpsService) http.HandlerFunc {
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, maxDLQReprocessBodyBytes)
 		var req domain.DLQReprocessRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "payload excede o tamanho máximo permitido")
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, "payload JSON inválido")
 			return
 		}

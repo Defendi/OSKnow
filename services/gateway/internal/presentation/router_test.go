@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -1353,5 +1354,335 @@ func TestGateway_PublicShareRoutes_NoSessionAndNoIndex(t *testing.T) {
 	}
 	if got := recPage.Header().Get("X-Robots-Tag"); got != "noindex, nofollow" {
 		t.Fatalf("X-Robots-Tag ausente ou incorreto em /share/{token}: %q", got)
+	}
+}
+
+func TestGateway_ExtractClientIP_TrustedProxiesAndSpoofing(t *testing.T) {
+	trusted := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+	}
+
+	// 1. RemoteAddr não confiável: ignora X-Forwarded-For e X-Real-IP
+	reqUntrusted := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+	reqUntrusted.RemoteAddr = "198.51.100.20:44321"
+	reqUntrusted.Header.Set("X-Forwarded-For", "203.0.113.99")
+	reqUntrusted.Header.Set("X-Real-IP", "203.0.113.88")
+	if got := extractClientIP(reqUntrusted, trusted); got != "198.51.100.20" {
+		t.Fatalf("RemoteAddr não confiável deveria ignorar XFF/X-Real-IP: obtido %q", got)
+	}
+
+	// 2. RemoteAddr confiável com cadeia XFF contendo IP forjado à esquerda: pega o IP imediatamente anterior aos proxies confiáveis
+	reqSpoofedChain := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+	reqSpoofedChain.RemoteAddr = "10.0.0.5:12345"
+	reqSpoofedChain.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.5, 10.0.0.2")
+	if got := extractClientIP(reqSpoofedChain, trusted); got != "203.0.113.5" {
+		t.Fatalf("esperava 203.0.113.5 da cadeia XFF confiável, obtido %q", got)
+	}
+
+	// 3. RemoteAddr confiável com X-Real-IP (sem XFF)
+	reqRealIP := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+	reqRealIP.RemoteAddr = "127.0.0.1:8080"
+	reqRealIP.Header.Set("X-Real-IP", "203.0.113.77")
+	if got := extractClientIP(reqRealIP, trusted); got != "203.0.113.77" {
+		t.Fatalf("esperava 203.0.113.77 via X-Real-IP confiável, obtido %q", got)
+	}
+
+	// 4. Sem trustedProxies configurados: sempre usa RemoteAddr
+	reqNoTrusted := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+	reqNoTrusted.RemoteAddr = "127.0.0.1:8080"
+	reqNoTrusted.Header.Set("X-Forwarded-For", "203.0.113.99")
+	if got := extractClientIP(reqNoTrusted, nil); got != "127.0.0.1" {
+		t.Fatalf("sem trustedProxies deveria usar RemoteAddr, obtido %q", got)
+	}
+}
+
+func TestGateway_PublicAuthAndShareRateLimit_IsolatedByIPAndIncludesRegister(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"document":{}}`))
+	}))
+	defer coreSrv.Close()
+
+	limiter := infrastructure.NewTokenBucketLimiter(infrastructure.RateLimitConfig{
+		WorkspaceRPM:    60,
+		WorkspaceBurst:  2, // Se ainda usasse bucket global "auth-public" ou "public-share", o 2º IP seria bloqueado!
+		CredentialRPM:   60,
+		CredentialBurst: 2,
+	})
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks:     map[string]health.DependencyCheck{"postgres": func(ctx context.Context) error { return nil }},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+		RateLimiter:      limiter,
+		TrustedProxies:   []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// 1. POST /auth/register limitado por IP (2 passam, 3a bloqueia com 429)
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(`{"email":"a@b.com"}`))
+		req.RemoteAddr = "198.51.100.10:1111"
+		req.Header.Set("X-Forwarded-For", "203.0.113.1") // IP externo não confiável: XFF deve ser ignorado
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tentativa %d em /auth/register deveria passar, obteve %d", i+1, rec.Code)
+		}
+	}
+	reqRegBlocked := httptest.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(`{"email":"a@b.com"}`))
+	reqRegBlocked.RemoteAddr = "198.51.100.10:2222"
+	reqRegBlocked.Header.Set("X-Forwarded-For", "203.0.113.2") // Tentativa de bypass forjando XFF
+	recRegBlocked := httptest.NewRecorder()
+	router.ServeHTTP(recRegBlocked, reqRegBlocked)
+	if recRegBlocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("esperava 429 em /auth/register mesmo com XFF forjado, obteve %d", recRegBlocked.Code)
+	}
+
+	// 2. Outro IP distinto em POST /auth/login NÃO sofre impacto do primeiro IP (sem bucket global compartilhado)
+	for i := 0; i < 2; i++ {
+		reqOtherIP := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"email":"b@b.com"}`))
+		reqOtherIP.RemoteAddr = "198.51.100.20:3333"
+		recOtherIP := httptest.NewRecorder()
+		router.ServeHTTP(recOtherIP, reqOtherIP)
+		if recOtherIP.Code != http.StatusOK {
+			t.Fatalf("outro IP em /auth/login não deveria ser bloqueado pelo IP anterior (req %d): %d", i+1, recOtherIP.Code)
+		}
+	}
+
+	// 3. Mesmo isolamento por IP em /api/v1/public/share/*
+	for _, ip := range []string{"198.51.100.30:1000", "198.51.100.31:1000"} {
+		for i := 0; i < 2; i++ {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/public/share/tok-123", nil)
+			req.RemoteAddr = ip
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("IP %s req %d em /api/v1/public/share/ deveria passar, obteve %d", ip, i+1, rec.Code)
+			}
+		}
+	}
+}
+
+func TestGateway_SecurityHeaders_AppliedGloballyWithoutOverwriting(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.NotFoundHandler())
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks:     map[string]health.DependencyCheck{"postgres": func(ctx context.Context) error { return nil }},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// 1. /health recebe todos os headers de segurança padrão
+	reqHealth := httptest.NewRequest(http.MethodGet, "/health", nil)
+	recHealth := httptest.NewRecorder()
+	router.ServeHTTP(recHealth, reqHealth)
+
+	expectedHeaders := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "strict-origin-when-cross-origin",
+		"Permissions-Policy":     "camera=(), microphone=(), geolocation=()",
+	}
+	for k, want := range expectedHeaders {
+		if got := recHealth.Header().Get(k); got != want {
+			t.Errorf("header %s em /health: esperava %q, obtido %q", k, want, got)
+		}
+	}
+
+	// 2. Upstream que já define X-Frame-Options não é sobrescrito nem duplicado
+	reqAuth := httptest.NewRequest(http.MethodGet, "/auth/providers", nil)
+	recAuth := httptest.NewRecorder()
+	router.ServeHTTP(recAuth, reqAuth)
+	if vals := recAuth.Header().Values("X-Frame-Options"); len(vals) != 1 || vals[0] != "SAMEORIGIN" {
+		t.Fatalf("X-Frame-Options do upstream deveria ser preservado sem duplicação, obtido %v", vals)
+	}
+	if got := recAuth.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options deveria ser aplicado, obtido %q", got)
+	}
+}
+
+func TestGateway_MetricsAuth_ProtectsEndpoint(t *testing.T) {
+	authSrv := httptest.NewServer(http.NotFoundHandler())
+	defer authSrv.Close()
+	coreSrv := httptest.NewServer(http.NotFoundHandler())
+	defer coreSrv.Close()
+
+	t.Run("com token configurado exige Bearer válido", func(t *testing.T) {
+		router, err := NewRouter(RouterConfig{
+			AuthServiceURL:   authSrv.URL,
+			CoreServiceURL:   coreSrv.URL,
+			SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+			MetricsAuthToken: "super-secret-metrics-token",
+		})
+		if err != nil {
+			t.Fatalf("erro ao criar router: %v", err)
+		}
+
+		// Sem header -> 401
+		recNoAuth := httptest.NewRecorder()
+		router.ServeHTTP(recNoAuth, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if recNoAuth.Code != http.StatusUnauthorized {
+			t.Fatalf("esperava 401 sem Authorization, obtido %d", recNoAuth.Code)
+		}
+
+		// Token inválido -> 403
+		reqWrong := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		reqWrong.Header.Set("Authorization", "Bearer wrong-token")
+		recWrong := httptest.NewRecorder()
+		router.ServeHTTP(recWrong, reqWrong)
+		if recWrong.Code != http.StatusForbidden {
+			t.Fatalf("esperava 403 com token inválido, obtido %d", recWrong.Code)
+		}
+
+		// Token válido -> 200
+		reqOK := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		reqOK.Header.Set("Authorization", "Bearer super-secret-metrics-token")
+		recOK := httptest.NewRecorder()
+		router.ServeHTTP(recOK, reqOK)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("esperava 200 com token válido, obtido %d", recOK.Code)
+		}
+	})
+
+	t.Run("produção sem METRICS_AUTH_TOKEN falha fechado com 403", func(t *testing.T) {
+		t.Setenv("METRICS_AUTH_TOKEN", "")
+		router, err := NewRouter(RouterConfig{
+			AuthServiceURL:   authSrv.URL,
+			CoreServiceURL:   coreSrv.URL,
+			SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+			AppEnv:           "production",
+		})
+		if err != nil {
+			t.Fatalf("erro ao criar router: %v", err)
+		}
+
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("esperava 403 em produção sem METRICS_AUTH_TOKEN, obtido %d", rec.Code)
+		}
+	})
+}
+
+func TestGateway_NoDuplicateTraceparentAndCorrelationIDOnProxiedResponses(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simula upstream devolvendo traceparent e X-Correlation-ID na resposta
+		w.Header().Set("traceparent", r.Header.Get("traceparent"))
+		w.Header().Set(HeaderCorrelationID, r.Header.Get(HeaderCorrelationID))
+		if r.URL.Path == "/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+				User:      domain.SessionUser{ID: "u-1", Email: "u@osknow.dev"},
+				Workspace: &domain.SessionWorkspace{ID: "ws-1", Name: "WS"},
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"local":true}`))
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("traceparent", r.Header.Get("traceparent"))
+		w.Header().Set(HeaderCorrelationID, r.Header.Get(HeaderCorrelationID))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"workspaces":[]}`))
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks:     map[string]health.DependencyCheck{"postgres": func(ctx context.Context) error { return nil }},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	const incomingCorr = "corr-e2e-12345678"
+	const incomingTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	const incomingTP = "00-" + incomingTraceID + "-00f067aa0ba902b7-01"
+
+	// 1. Rota /auth/* atravessando o proxy reverso
+	authReq := httptest.NewRequest(http.MethodGet, "/auth/providers", nil)
+	authReq.Header.Set(HeaderCorrelationID, incomingCorr)
+	authReq.Header.Set("traceparent", incomingTP)
+	authRec := httptest.NewRecorder()
+	router.ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusOK {
+		t.Fatalf("esperava 200 em /auth/providers, obtido %d", authRec.Code)
+	}
+	if vals := authRec.Result().Header.Values("traceparent"); len(vals) != 1 || !strings.HasPrefix(vals[0], "00-"+incomingTraceID+"-") {
+		t.Fatalf("esperava exatamente 1 header traceparent preservando trace_id=%q em /auth/providers, obtido %v", incomingTraceID, vals)
+	}
+	if vals := authRec.Result().Header.Values("x-correlation-id"); len(vals) != 1 || vals[0] != incomingCorr {
+		t.Fatalf("esperava exatamente 1 header x-correlation-id=%q em /auth/providers, obtido %v", incomingCorr, vals)
+	}
+
+	// 2. Rota /api/* atravessando o proxy reverso
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
+	apiReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess-1"})
+	apiReq.Header.Set(HeaderCorrelationID, incomingCorr)
+	apiReq.Header.Set("traceparent", incomingTP)
+	apiRec := httptest.NewRecorder()
+	router.ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusOK {
+		t.Fatalf("esperava 200 em /api/v1/workspaces, obtido %d", apiRec.Code)
+	}
+	if vals := apiRec.Result().Header.Values("traceparent"); len(vals) != 1 || !strings.HasPrefix(vals[0], "00-"+incomingTraceID+"-") {
+		t.Fatalf("esperava exatamente 1 header traceparent preservando trace_id=%q em /api/v1/workspaces, obtido %v", incomingTraceID, vals)
+	}
+	if vals := apiRec.Result().Header.Values("x-correlation-id"); len(vals) != 1 || vals[0] != incomingCorr {
+		t.Fatalf("esperava exatamente 1 header x-correlation-id=%q em /api/v1/workspaces, obtido %v", incomingCorr, vals)
+	}
+
+	// 3. Respostas geradas diretamente pelo gateway (/health e 401) mantêm emissão única normal
+	healthRec := httptest.NewRecorder()
+	router.ServeHTTP(healthRec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if vals := healthRec.Result().Header.Values("traceparent"); len(vals) != 1 {
+		t.Fatalf("esperava 1 traceparent em /health, obtido %v", vals)
+	}
+	if vals := healthRec.Result().Header.Values("x-correlation-id"); len(vals) != 1 {
+		t.Fatalf("esperava 1 x-correlation-id em /health, obtido %v", vals)
+	}
+
+	unauthRec := httptest.NewRecorder()
+	router.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("esperava 401 sem sessão, obtido %d", unauthRec.Code)
+	}
+	if vals := unauthRec.Result().Header.Values("traceparent"); len(vals) != 1 {
+		t.Fatalf("esperava 1 traceparent em 401, obtido %v", vals)
+	}
+	if vals := unauthRec.Result().Header.Values("x-correlation-id"); len(vals) != 1 {
+		t.Fatalf("esperava 1 x-correlation-id em 401, obtido %v", vals)
 	}
 }

@@ -18,7 +18,12 @@ from typing import Any, Protocol
 import httpx
 import psycopg
 
-from src.ssrf import SSRFBlockedError, SSRFValidator
+from src.ssrf import (
+    SSRFBlockedError,
+    SSRFValidator,
+    build_pinned_request_target,
+    create_ssrf_safe_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -267,7 +272,7 @@ class WebhooksWorker:
         self._repo = repository
         self._ssrf = ssrf_validator
         self._encryption_key = encryption_key
-        self._client = http_client or httpx.Client(timeout=10.0, follow_redirects=False)
+        self._client = http_client or create_ssrf_safe_client(ssrf_validator, timeout=10.0)
         self._backoffs = retry_backoffs
         self._sleep = sleep_fn
 
@@ -366,8 +371,15 @@ class WebhooksWorker:
             error_msg = ""
 
             try:
-                self._ssrf.validate_url(wh.target_url)
-                resp = self._client.post(wh.target_url, content=raw_body, headers=headers)
+                validation = self._ssrf.validate_url(wh.target_url)
+                pinned_url, pinned_headers, extensions = build_pinned_request_target(validation)
+                request_headers = {**headers, **pinned_headers}
+                resp = self._client.post(
+                    pinned_url,
+                    content=raw_body,
+                    headers=request_headers,
+                    extensions=extensions,
+                )
                 status_code = int(resp.status_code)
                 if status_code < 200 or status_code >= 300:
                     error_msg = f"HTTP {status_code}"

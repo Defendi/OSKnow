@@ -70,13 +70,21 @@ def test_audit_publisher_degrades_safely_without_rabbitmq_url() -> None:
 
 @pytest.mark.anyio
 async def test_mcp_tools_emit_audit_events_for_success_and_denied() -> None:
+    col_allowed = "11111111-1111-1111-1111-111111111111"
+    col_forbidden = "22222222-2222-2222-2222-222222222222"
+    nb_allowed = "33333333-3333-3333-3333-333333333333"
+
     def _core_handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/collections"):
-            return httpx.Response(200, json={"collections": [{"id": "col-1", "name": "C1"}]})
+            return httpx.Response(200, json={"collections": [{"id": col_allowed, "name": "C1"}]})
         if request.url.path.endswith("/notebooks"):
             return httpx.Response(
                 200,
-                json={"notebooks": [{"id": "nb-1", "collection_id": "col-1", "name": "N1"}]},
+                json={
+                    "notebooks": [
+                        {"id": nb_allowed, "collection_id": col_allowed, "name": "N1"}
+                    ]
+                },
             )
         return httpx.Response(404)
 
@@ -97,8 +105,8 @@ async def test_mcp_tools_emit_audit_events_for_success_and_denied() -> None:
         workspace_id="ws-1",
         user_id="usr-1",
         credential_prefix="osk_mcp_abcd...",
-        declared_scopes=MCPTokenScopes(collection_ids=["col-1"]),
-        effective_scopes=MCPTokenScopes(collection_ids=["col-1"]),
+        declared_scopes=MCPTokenScopes(collection_ids=[col_allowed]),
+        effective_scopes=MCPTokenScopes(collection_ids=[col_allowed]),
         correlation_id="corr-audit-1",
     )
 
@@ -113,10 +121,10 @@ async def test_mcp_tools_emit_audit_events_for_success_and_denied() -> None:
     assert ev_ok.correlation_id == "corr-audit-1"
 
     with pytest.raises(MCPToolAccessError):
-        await tools.search_by_collection(ctx, collection_id="col-forbidden", query="teste")
+        await tools.search_by_collection(ctx, collection_id=col_forbidden, query="teste")
 
     assert len(emitter.events) == 2
     ev_denied = emitter.events[1]
     assert ev_denied.action == "search_by_collection"
     assert ev_denied.outcome == "negado"
-    assert ev_denied.resource_id == "col-forbidden"
+    assert ev_denied.resource_id == col_forbidden

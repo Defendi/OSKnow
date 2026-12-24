@@ -1,5 +1,8 @@
 name: Deploy OSKnow to Server
 
+permissions:
+  contents: read
+
 on:
   push:
     branches:
@@ -68,7 +71,7 @@ jobs:
       - name: Atualizar repositório
         id: repo
         if: steps.params.outputs.run_deploy == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -84,7 +87,7 @@ jobs:
       - name: Capturar imagens atuais
         id: capture_current_images
         if: steps.params.outputs.run_deploy == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -114,7 +117,7 @@ jobs:
       - name: Pré-limpeza de imagens dangling
         id: pre_cleanup
         if: steps.params.outputs.run_deploy == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -129,7 +132,7 @@ jobs:
       - name: Build serviços Go
         id: build_go
         if: steps.params.outputs.run_deploy == 'true' && steps.params.outputs.build_go == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -144,7 +147,7 @@ jobs:
       - name: Build serviços Python
         id: build_python
         if: steps.params.outputs.run_deploy == 'true' && steps.params.outputs.build_python == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -159,7 +162,7 @@ jobs:
       - name: Build Backoffice Web
         id: build_web
         if: steps.params.outputs.run_deploy == 'true' && steps.params.outputs.build_web == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -174,7 +177,7 @@ jobs:
       - name: Subir/Atualizar containers
         id: deploy_up
         if: steps.params.outputs.run_deploy == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -192,7 +195,7 @@ jobs:
       - name: Validar saúde dos serviços
         id: health_check
         if: steps.params.outputs.run_deploy == 'true'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -229,7 +232,7 @@ jobs:
       - name: Rollback em caso de falha
         id: rollback
         if: steps.params.outputs.run_deploy == 'true' && failure()
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -253,7 +256,7 @@ jobs:
       - name: Reiniciar containers (ação restart)
         id: action_restart
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'restart'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -269,7 +272,7 @@ jobs:
       - name: Status dos containers
         id: action_status
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'status'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -284,7 +287,7 @@ jobs:
       - name: Logs recentes
         id: action_logs
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'logs'
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}

@@ -372,6 +372,31 @@ func (r *PostgresAuthRepository) RevokeSessionByTokenHash(ctx context.Context, t
 	return nil
 }
 
+// RevokeUserSessions revoga todas as sessões ativas do usuário, preservando opcionalmente exceptTokenHash.
+func (r *PostgresAuthRepository) RevokeUserSessions(ctx context.Context, userID, exceptTokenHash string, revokedAt time.Time) error {
+	var err error
+	if exceptTokenHash == "" {
+		_, err = r.pool.Exec(ctx, `
+			UPDATE sessions
+			SET revoked_at = $2
+			WHERE user_id = $1::uuid
+			  AND revoked_at IS NULL
+		`, userID, revokedAt)
+	} else {
+		_, err = r.pool.Exec(ctx, `
+			UPDATE sessions
+			SET revoked_at = $3
+			WHERE user_id = $1::uuid
+			  AND token_hash <> $2
+			  AND revoked_at IS NULL
+		`, userID, exceptTokenHash, revokedAt)
+	}
+	if err != nil {
+		return fmt.Errorf("falha ao revogar sessões do usuário: %w", err)
+	}
+	return nil
+}
+
 // FindOrCreateUserByOAuth busca a identidade OAuth ou vincula/cria usuário e workspace pessoal atomicamente.
 func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 	ctx context.Context,

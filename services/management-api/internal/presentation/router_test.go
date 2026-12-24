@@ -372,3 +372,24 @@ func TestOpsDLQ_AuthAllowlistAndReprocess(t *testing.T) {
 		t.Fatalf("resposta de reprocessamento inesperada: %+v", reprocResp)
 	}
 }
+
+func TestOpsDLQReprocess_PayloadTooLarge_Returns413(t *testing.T) {
+	rabbit := &stubRabbitOps{reprocessedCount: 1}
+	opsSvc := application.NewOpsService(nil, rabbit)
+	router := NewRouter(nil, nil, OpsRouterConfig{
+		OpsService:   opsSvc,
+		AdminChecker: &stubAdminChecker{adminUserID: "admin-1"},
+	})
+
+	oversizedQueue := strings.Repeat("a", (64<<10)+1024)
+	body := `{"queue":"` + oversizedQueue + `","count":1}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ops/dlq/reprocess", strings.NewReader(body))
+	req.Header.Set("X-User-ID", "admin-1")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("esperava 413 Request Entity Too Large para payload > 64KiB, obtido %d (%s)", rec.Code, rec.Body.String())
+	}
+}

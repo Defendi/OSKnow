@@ -15,6 +15,7 @@ type AuthRepository interface {
 	CreateSession(ctx context.Context, params CreateSessionParams) (*Session, error)
 	GetSessionByTokenHash(ctx context.Context, tokenHash string, now time.Time) (*SessionInfo, error)
 	RevokeSessionByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
+	RevokeUserSessions(ctx context.Context, userID, exceptTokenHash string, revokedAt time.Time) error
 	FindOrCreateUserByOAuth(ctx context.Context, params OAuthIdentityParams) (*User, *Workspace, error)
 	UpsertLLDAPUser(ctx context.Context, params LLDAPIdentityParams) (*User, *Workspace, error)
 	UpdateLastLoginAt(ctx context.Context, userID string, loggedInAt time.Time) error

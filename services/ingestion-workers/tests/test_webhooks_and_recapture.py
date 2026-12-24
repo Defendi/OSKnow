@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 
-from src.ssrf import SSRFBlockedError, SSRFValidator
+from src.ssrf import (
+    SSRFBlockedError,
+    SSRFValidationResult,
+    SSRFValidator,
+    build_pinned_request_target,
+    create_ssrf_safe_client,
+)
 from src.url_recapture import (
     DueURLSchedule,
     URLRecaptureScheduler,
@@ -340,3 +347,206 @@ def test_url_recapture_deduplicates_by_sha256_and_publishes_versioned() -> None:
     )
     assert sched_susp.run_once(datetime.now(UTC)) == 1
     assert repo_susp.updates[0]["last_status"] == "skipped"
+
+
+def test_build_pinned_request_target_and_transport_enforce_dns_pinning() -> None:
+    # 1. HTTPS IPv4 com porta customizada
+    url_v4, hdrs_v4, ext_v4 = build_pinned_request_target(
+        SSRFValidationResult(
+            url="https://hooks.example.com:8443/v1/hook?a=1",
+            host="hooks.example.com",
+            pinned_ip="93.184.216.34",
+        )
+    )
+    assert url_v4 == "https://93.184.216.34:8443/v1/hook?a=1"
+    assert hdrs_v4 == {"Host": "hooks.example.com:8443"}
+    assert ext_v4 == {"sni_hostname": b"hooks.example.com"}
+
+    # 2. HTTPS IPv6
+    url_v6, hdrs_v6, ext_v6 = build_pinned_request_target(
+        SSRFValidationResult(
+            url="https://hooks.example.com/hook",
+            host="hooks.example.com",
+            pinned_ip="2606:2800:220:1:248:1893:25c8:1946",
+        )
+    )
+    assert url_v6 == "https://[2606:2800:220:1:248:1893:25c8:1946]/hook"
+    assert hdrs_v6 == {"Host": "hooks.example.com"}
+    assert ext_v6 == {"sni_hostname": b"hooks.example.com"}
+
+    # 3. HTTP (sem SNI)
+    url_http, hdrs_http, ext_http = build_pinned_request_target(
+        SSRFValidationResult(
+            url="http://hooks.example.com/hook",
+            host="hooks.example.com",
+            pinned_ip="93.184.216.34",
+        )
+    )
+    assert url_http == "http://93.184.216.34/hook"
+    assert hdrs_http == {"Host": "hooks.example.com"}
+    assert ext_http == {}
+
+    # 4. SSRFPinnedTransport resolve DNS uma única vez e envia ao pinned_ip
+    resolve_calls = 0
+
+    def counting_resolver(host: str) -> list[str]:
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return _stub_resolver(host)
+
+    captured: list[httpx.Request] = []
+
+    def mock_inner(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, text="ok")
+
+    validator = SSRFValidator(resolver=counting_resolver)
+    with create_ssrf_safe_client(
+        validator, inner_transport=httpx.MockTransport(mock_inner)
+    ) as client:
+        resp = client.get("https://hooks.example.com/osknow")
+        assert resp.status_code == 200
+        assert resolve_calls == 1
+        assert len(captured) == 1
+        assert captured[0].url.host == "93.184.216.34"
+        assert captured[0].headers["host"] == "hooks.example.com"
+        assert captured[0].extensions["sni_hostname"] == b"hooks.example.com"
+
+        with pytest.raises(SSRFBlockedError):
+            client.get("http://169.254.169.254/latest/meta-data")
+
+
+def test_webhooks_worker_pins_dns_without_second_resolution() -> None:
+    resolve_calls = 0
+
+    def counting_resolver(host: str) -> list[str]:
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return _stub_resolver(host)
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200)
+
+    validator = SSRFValidator(resolver=counting_resolver)
+    repo = _MemoryWebhookRepo(
+        [
+            WebhookRecord(
+                id="wh-pin",
+                workspace_id="ws-1",
+                name="Pinned",
+                target_url="https://hooks.example.com/osknow",
+                secret_ciphertext="whsec_secret_123456",
+                events=["document.created"],
+                custom_headers={},
+            )
+        ]
+    )
+    worker = WebhooksWorker(
+        repository=repo,
+        ssrf_validator=validator,
+        encryption_key="dev-key",
+        http_client=create_ssrf_safe_client(
+            validator, inner_transport=httpx.MockTransport(handler)
+        ),
+    )
+    msg = json.dumps(
+        {
+            "delivery_id": "deliv-pin",
+            "workspace_id": "ws-1",
+            "event_type": "document.created",
+            "payload": {},
+        }
+    ).encode("utf-8")
+    assert worker.handle_delivery(msg) is True
+    assert resolve_calls == 1
+    assert len(captured) == 1
+    assert captured[0].url.host == "93.184.216.34"
+    assert captured[0].headers["host"] == "hooks.example.com"
+    assert captured[0].extensions["sni_hostname"] == b"hooks.example.com"
+
+
+def test_url_recapture_pins_dns_and_aborts_when_body_exceeds_max_bytes() -> None:
+    resolve_calls = 0
+
+    def counting_resolver(host: str) -> list[str]:
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return _stub_resolver(host)
+
+    captured: list[httpx.Request] = []
+
+    class _ChunkedStream(httpx.SyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+
+        def __iter__(self) -> Iterator[bytes]:
+            yield from self._chunks
+
+    def oversized_stream_handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        # Sem Content-Length para exercitar o corte incremental por chunks
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/plain"},
+            stream=_ChunkedStream([b"A" * 60, b"B" * 60]),
+        )
+
+    validator = SSRFValidator(resolver=counting_resolver)
+    repo = _MemoryRecaptureRepo(
+        [
+            DueURLSchedule(
+                schedule_id="sch-big",
+                workspace_id="ws-1",
+                workspace_status="active",
+                document_id="doc-big",
+                notebook_id="nb-1",
+                title="Grande",
+                source_url="https://docs.example.com/huge",
+                interval_unit="daily",
+                last_content_hash="",
+                current_version=1,
+                author_user_id="user-1",
+            )
+        ]
+    )
+    sched = URLRecaptureScheduler(
+        repository=repo,
+        ssrf_validator=validator,
+        http_client=create_ssrf_safe_client(
+            validator, inner_transport=httpx.MockTransport(oversized_stream_handler)
+        ),
+        max_recapture_bytes=100,
+    )
+    assert sched.run_once(datetime.now(UTC)) == 1
+    assert resolve_calls == 1
+    assert len(captured) == 1
+    assert captured[0].url.host == "93.184.216.34"
+    assert captured[0].headers["host"] == "docs.example.com"
+    assert captured[0].extensions["sni_hostname"] == b"docs.example.com"
+    assert repo.created_versions == []
+    assert repo.updates[0]["last_status"] == "error"
+    assert "100 bytes" in repo.updates[0]["last_error"]
+
+    # Também aborta antecipadamente quando Content-Length já declara tamanho excessivo
+    repo_cl = _MemoryRecaptureRepo(repo._schedules)
+    sched_cl = URLRecaptureScheduler(
+        repository=repo_cl,
+        ssrf_validator=SSRFValidator(resolver=_stub_resolver),
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(
+                    200,
+                    headers={"content-type": "text/plain", "content-length": "999999"},
+                    content=b"pequeno",
+                )
+            )
+        ),
+        max_recapture_bytes=100,
+    )
+    assert sched_cl.run_once(datetime.now(UTC)) == 1
+    assert repo_cl.created_versions == []
+    assert repo_cl.updates[0]["last_status"] == "error"
+    assert "100 bytes" in repo_cl.updates[0]["last_error"]

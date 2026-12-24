@@ -71,9 +71,10 @@ type UpdateProfileInput struct {
 
 // ChangePasswordInput representa os dados para troca de senha de uma conta local.
 type ChangePasswordInput struct {
-	UserID          string
-	CurrentPassword string
-	NewPassword     string
+	UserID              string
+	CurrentPassword     string
+	NewPassword         string
+	CurrentSessionToken string
 }
 
 // AuthService implementa os casos de uso de autenticação local, SSO OAuth, LLDAP e gestão de sessão.
@@ -216,13 +217,9 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*domain.Auth
 		_, _ = s.hasher.Verify(input.Password, dummyArgon2idHash)
 		return nil, domain.ErrInvalidCredentials
 	}
-	if !user.IsActive {
-		_, _ = s.hasher.Verify(input.Password, dummyArgon2idHash)
-		return nil, domain.ErrAccountInactive
-	}
 
 	now := s.now()
-	if user.LockedUntil != nil && user.LockedUntil.After(now) {
+	if user.IsActive && user.LockedUntil != nil && user.LockedUntil.After(now) {
 		return nil, &domain.RateLimitError{
 			RetryAfter: user.LockedUntil.Sub(now),
 		}
@@ -234,7 +231,14 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*domain.Auth
 	}
 
 	if !valid {
+		if !user.IsActive {
+			return nil, domain.ErrInvalidCredentials
+		}
 		return nil, s.handleFailedLogin(ctx, user, now)
+	}
+
+	if !user.IsActive {
+		return nil, domain.ErrAccountInactive
 	}
 
 	if user.FailedLoginAttempts > 0 || user.LastFailedLoginAt != nil || user.LockedUntil != nil {
@@ -482,7 +486,15 @@ func (s *AuthService) ChangePassword(ctx context.Context, input ChangePasswordIn
 		return fmt.Errorf("falha ao processar nova credencial: %w", err)
 	}
 
-	return s.repo.UpdateUserPassword(ctx, uid, newHash)
+	if err := s.repo.UpdateUserPassword(ctx, uid, newHash); err != nil {
+		return err
+	}
+
+	exceptHash := ""
+	if rawToken := strings.TrimSpace(input.CurrentSessionToken); rawToken != "" {
+		exceptHash = s.tokens.Hash(rawToken)
+	}
+	return s.repo.RevokeUserSessions(ctx, uid, exceptHash, s.now())
 }
 
 func toUserProfile(user *domain.User) *domain.UserProfile {

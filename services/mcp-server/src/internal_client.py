@@ -3,11 +3,34 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 
 from src.models import MCPTokenContext
 from src.observability import get_traceparent
+
+
+def _validate_internal_path(path: str, workspace_id: str) -> None:
+    """Valida caminho interno contra path traversal e escape de escopo do workspace."""
+    if not path or not path.startswith("/"):
+        raise ValueError("path interno inválido: deve iniciar com '/'")
+
+    lowered = path.lower()
+    if ".." in path or "\\" in path or "%2e" in lowered or "%5c" in lowered:
+        raise ValueError(f"path interno rejeitado por conter sequência insegura: {path}")
+
+    decoded = unquote(path)
+    if ".." in decoded or "\\" in decoded:
+        raise ValueError(f"path interno rejeitado após decodificação: {path}")
+
+    workspaces_prefix = "/api/v1/workspaces/"
+    if path.startswith(workspaces_prefix) or path == "/api/v1/workspaces":
+        expected_prefix = f"{workspaces_prefix}{workspace_id}/"
+        if not path.startswith(expected_prefix):
+            raise ValueError(
+                f"path interno fora do escopo do workspace autorizado ({workspace_id}): {path}"
+            )
 
 
 class InternalServiceError(Exception):
@@ -137,6 +160,7 @@ class InternalServiceClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> Any:
+        _validate_internal_path(path, context.workspace_id)
         headers = self.build_identity_headers(context)
         try:
             async with httpx.AsyncClient(

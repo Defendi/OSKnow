@@ -7,12 +7,17 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel, Field, field_validator
 
+DEV_WEBHOOK_SECRET_ENCRYPTION_KEY = "osknow-dev-webhook-encryption-key"
+MIN_WEBHOOK_ENCRYPTION_KEY_LEN = 32
+DEFAULT_MAX_RECAPTURE_BYTES = 5 * 1024 * 1024
+
 
 class Settings(BaseModel):
     """Configurações validadas do serviço de workers de ingestão."""
 
     model_config = {"frozen": True}
 
+    app_env: str = Field(default="development")
     database_url: str = Field(min_length=1)
     rabbitmq_url: str = Field(min_length=1)
     ingestion_queue_name: str = Field(min_length=1)
@@ -22,9 +27,10 @@ class Settings(BaseModel):
     indexing_queue_name: str = Field(default="osknow.indexing.jobs", min_length=1)
     indexing_dlq_name: str = Field(default="osknow.indexing.dlq", min_length=1)
     webhook_queue_name: str = Field(default="osknow.webhooks.dispatch", min_length=1)
-    webhook_secret_encryption_key: str = Field(default="osknow-dev-webhook-encryption-key")
+    webhook_secret_encryption_key: str = Field(default=DEV_WEBHOOK_SECRET_ENCRYPTION_KEY)
     ssrf_allowlist: str = Field(default="")
     url_recapture_poll_seconds: float = Field(default=60.0, gt=0.0)
+    max_recapture_bytes: int = Field(default=DEFAULT_MAX_RECAPTURE_BYTES, ge=1)
     embedding_provider: str = Field(default="deterministic", min_length=1)
     embedding_model_id: str = Field(default="osknow-hash-v1", min_length=1)
     embedding_dimensions: int = Field(default=384, ge=1)
@@ -67,10 +73,47 @@ def _require_env(env: Mapping[str, str], key: str) -> str:
     return value
 
 
+def _resolve_webhook_encryption_key(source: Mapping[str, str], app_env: str) -> str:
+    explicit_key = source.get("WEBHOOK_SECRET_ENCRYPTION_KEY", "").strip()
+    session_secret = source.get("SESSION_SECRET", "").strip()
+
+    if app_env == "production":
+        if not explicit_key:
+            raise ValueError(
+                "Variável de ambiente obrigatória em produção ausente ou vazia: "
+                "WEBHOOK_SECRET_ENCRYPTION_KEY"
+            )
+        if len(explicit_key) < MIN_WEBHOOK_ENCRYPTION_KEY_LEN:
+            raise ValueError(
+                "WEBHOOK_SECRET_ENCRYPTION_KEY em produção deve ter no mínimo "
+                f"{MIN_WEBHOOK_ENCRYPTION_KEY_LEN} caracteres"
+            )
+        if explicit_key == DEV_WEBHOOK_SECRET_ENCRYPTION_KEY:
+            raise ValueError(
+                "WEBHOOK_SECRET_ENCRYPTION_KEY em produção não pode utilizar "
+                "a chave padrão de desenvolvimento"
+            )
+        if session_secret and explicit_key == session_secret:
+            raise ValueError(
+                "WEBHOOK_SECRET_ENCRYPTION_KEY em produção deve ser distinta de SESSION_SECRET"
+            )
+        return explicit_key
+
+    return (
+        explicit_key
+        or source.get("WEBHOOK_SECRET_KEY", "").strip()
+        or session_secret
+        or DEV_WEBHOOK_SECRET_ENCRYPTION_KEY
+    )
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     """Carrega e valida as variáveis de ambiente em modo fail-closed."""
     source = os.environ if env is None else env
+    app_env = source.get("APP_ENV", "development").strip().lower() or "development"
+    webhook_key = _resolve_webhook_encryption_key(source, app_env)
     return Settings(
+        app_env=app_env,
         database_url=_require_env(source, "DATABASE_URL"),
         rabbitmq_url=_require_env(source, "RABBITMQ_URL"),
         ingestion_queue_name=_require_env(source, "INGESTION_QUEUE_NAME"),
@@ -85,12 +128,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         or "osknow.indexing.dlq",
         webhook_queue_name=source.get("WEBHOOK_QUEUE_NAME", "osknow.webhooks.dispatch").strip()
         or "osknow.webhooks.dispatch",
-        webhook_secret_encryption_key=(
-            source.get("WEBHOOK_SECRET_ENCRYPTION_KEY", "").strip()
-            or source.get("WEBHOOK_SECRET_KEY", "").strip()
-            or source.get("SESSION_SECRET", "").strip()
-            or "osknow-dev-webhook-encryption-key"
-        ),
+        webhook_secret_encryption_key=webhook_key,
         ssrf_allowlist=",".join(
             p
             for p in (
@@ -100,6 +138,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
             if p
         ),
         url_recapture_poll_seconds=float(source.get("URL_RECAPTURE_POLL_SECONDS", "60")),
+        max_recapture_bytes=int(
+            source.get("MAX_RECAPTURE_BYTES", str(DEFAULT_MAX_RECAPTURE_BYTES))
+        ),
         embedding_provider=(
             source.get("OSKNOW_EMBEDDING_PROVIDER", "deterministic").strip().lower()
             or "deterministic"

@@ -187,9 +187,11 @@ services:
       SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:-http://search-service:8085}
       AUDIT_SERVICE_URL: ${AUDIT_SERVICE_URL:-http://audit-service:8087}
       MANAGEMENT_API_URL: ${MANAGEMENT_API_URL:-http://management-api:8083}
-      WEB_BACKOFFICE_URL: ${WEB_BACKOFFICE_URL:-http://web-backoffice:80}
+      WEB_BACKOFFICE_URL: ${WEB_BACKOFFICE_URL:-http://web-backoffice:8080}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://osknow:osknow_dev_pass@rabbitmq:5672/}
       SESSION_SECRET: ${SESSION_SECRET:-osknow_dev_session_secret_32_chars}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:-}
       RATE_LIMIT_WORKSPACE_RPM: ${RATE_LIMIT_WORKSPACE_RPM:-120}
       RATE_LIMIT_WORKSPACE_BURST: ${RATE_LIMIT_WORKSPACE_BURST:-30}
       RATE_LIMIT_CREDENTIAL_RPM: ${RATE_LIMIT_CREDENTIAL_RPM:-60}
@@ -285,9 +287,9 @@ services:
       dockerfile: Dockerfile
     container_name: osknow-web-backoffice
     ports:
-      - "${WEB_BACKOFFICE_PORT:-3000}:80"
+      - "${WEB_BACKOFFICE_PORT:-3000}:8080"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -318,6 +320,7 @@ services:
       SSRF_ALLOWLIST: ${SSRF_ALLOWLIST:-}
       WEBHOOK_ALLOWED_INTERNAL_HOSTS: ${WEBHOOK_ALLOWED_INTERNAL_HOSTS:-}
       URL_RECAPTURE_POLL_SECONDS: ${URL_RECAPTURE_POLL_SECONDS:-60}
+      MAX_RECAPTURE_BYTES: ${MAX_RECAPTURE_BYTES:-5242880}
     volumes:
       - osknow_library_data:/var/lib/osknow/library
     ports:
@@ -379,6 +382,11 @@ services:
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth:8081}
       CORE_SERVICE_URL: ${CORE_SERVICE_URL:-http://core:8082}
       SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL:-http://search-service:8085}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_FORWARDED_ALLOW_IPS: ${MCP_FORWARDED_ALLOW_IPS:-}
+      MCP_RATE_LIMIT_RPM: ${MCP_RATE_LIMIT_RPM:-120}
+      METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:-}
     ports:
       - "${MCP_PORT:-8086}:8086"
     depends_on:

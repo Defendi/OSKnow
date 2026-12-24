@@ -2,13 +2,17 @@ package presentation
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +50,9 @@ type RouterConfig struct {
 	APIKeyValidator  domain.APIKeyValidator
 	RateLimiter      domain.RateLimiter
 	AuditPublisher   audit.Publisher
+	TrustedProxies   []netip.Prefix
+	MetricsAuthToken string
+	AppEnv           string
 	Logger           *slog.Logger
 }
 
@@ -114,17 +121,31 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		auditPub = audit.NoopPublisher{}
 	}
 
+	trustedProxies := cfg.TrustedProxies
+	if trustedProxies == nil {
+		trustedProxies = loadTrustedProxiesFromEnv()
+	}
+
+	appEnv := strings.TrimSpace(cfg.AppEnv)
+	if appEnv == "" {
+		appEnv = strings.TrimSpace(os.Getenv("APP_ENV"))
+	}
+	metricsToken := strings.TrimSpace(cfg.MetricsAuthToken)
+	if metricsToken == "" {
+		metricsToken = strings.TrimSpace(os.Getenv("METRICS_AUTH_TOKEN"))
+	}
+
 	reg := metrics.NewRegistry("gateway")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", health.Handler("gateway", cfg.HealthChecks, 1500*time.Millisecond))
-	mux.HandleFunc("/metrics", reg.Handler())
+	mux.Handle("/metrics", metricsAuthMiddleware(appEnv, metricsToken, http.HandlerFunc(reg.Handler())))
 
 	writeGuard := health.WriteGuard(cfg.HealthChecks["postgres"])
 
 	// Rotas públicas de autenticação (/auth/*) preservando Set-Cookie, Location e status HTTP.
 	var authHandler http.Handler = authProxy
 	if cfg.RateLimiter != nil {
-		authHandler = authLoginRateLimitMiddleware(cfg.RateLimiter, authProxy)
+		authHandler = authLoginRateLimitMiddleware(cfg.RateLimiter, trustedProxies, authProxy)
 	}
 	guardedAuthProxy := writeGuard(authHandler)
 	mux.Handle("/auth/", guardedAuthProxy)
@@ -155,7 +176,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 		corePublicProxy.ServeHTTP(w, r)
 	})
 	if cfg.RateLimiter != nil {
-		publicShareHandler = publicShareRateLimitMiddleware(cfg.RateLimiter, publicShareHandler)
+		publicShareHandler = publicShareRateLimitMiddleware(cfg.RateLimiter, trustedProxies, publicShareHandler)
 	}
 	mux.Handle("/api/v1/public/share/", publicShareHandler)
 
@@ -210,7 +231,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 	// Rotas de páginas/backoffice (opcionais nesta etapa).
 	mux.Handle("/", backofficeOrFallbackHandler(cfg.SessionValidator, logger, backofficePublicProxy, backofficeProtectedProxy))
 
-	return reg.Middleware(CorrelationAndLoggingMiddleware(logger, mux)), nil
+	return securityHeadersMiddleware(reg.Middleware(CorrelationAndLoggingMiddleware(logger, mux))), nil
 }
 
 func backofficeOrFallbackHandler(validator domain.SessionValidator, logger *slog.Logger, publicProxy, protectedProxy http.Handler) http.Handler {
@@ -729,6 +750,26 @@ func newReverseProxy(target *url.URL, injectIdentity bool, logger *slog.Logger) 
 				}
 			}
 		},
+		ModifyResponse: func(resp *http.Response) error {
+			// Evita duplicação de headers de rastreamento já definidos pelos middlewares do gateway
+			// quando o serviço upstream também os devolve na resposta.
+			var hasGatewayCorr, hasGatewayTP bool
+			if resp.Request != nil {
+				hasGatewayCorr = CorrelationIDFromContext(resp.Request.Context()) != ""
+				hasGatewayTP = metrics.TraceparentFromContext(resp.Request.Context()) != ""
+			}
+			if hasGatewayCorr {
+				resp.Header.Del(HeaderCorrelationID)
+			} else if vals := resp.Header.Values(HeaderCorrelationID); len(vals) > 1 {
+				resp.Header.Set(HeaderCorrelationID, vals[0])
+			}
+			if hasGatewayTP {
+				resp.Header.Del(metrics.HeaderTraceparent)
+			} else if vals := resp.Header.Values(metrics.HeaderTraceparent); len(vals) > 1 {
+				resp.Header.Set(metrics.HeaderTraceparent, vals[0])
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			corrID := CorrelationIDFromContext(r.Context())
 			if logger != nil {
@@ -757,16 +798,193 @@ func parseServiceURL(name, raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func publicShareRateLimitMiddleware(limiter domain.RateLimiter, next http.Handler) http.Handler {
+var defaultTrustedProxies = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+}
+
+func loadTrustedProxiesFromEnv() []netip.Prefix {
+	raw, ok := os.LookupEnv("TRUSTED_PROXIES")
+	if !ok || strings.TrimSpace(raw) == "" {
+		out := make([]netip.Prefix, len(defaultTrustedProxies))
+		copy(out, defaultTrustedProxies)
+		return out
+	}
+	return parseTrustedProxies(raw)
+}
+
+func parseTrustedProxies(raw string) []netip.Prefix {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") {
+		return []netip.Prefix{}
+	}
+	var prefixes []netip.Prefix
+	for _, item := range strings.Split(trimmed, ",") {
+		entry := strings.TrimSpace(item)
+		if entry == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(entry); err == nil {
+			prefixes = append(prefixes, p)
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return prefixes
+}
+
+func isTrustedProxy(addr netip.Addr, trustedProxies []netip.Prefix) bool {
+	if !addr.IsValid() || len(trustedProxies) == 0 {
+		return false
+	}
+	unmapped := addr.Unmap()
+	for _, prefix := range trustedProxies {
+		if prefix.Contains(unmapped) {
+			return true
+		}
+	}
+	return false
+}
+
+// extractClientIP retorna o IP real do cliente confiando em X-Forwarded-For/X-Real-IP
+// apenas quando r.RemoteAddr pertence a trustedProxies.
+func extractClientIP(r *http.Request, trustedProxies []netip.Prefix) string {
+	remoteRaw := strings.TrimSpace(r.RemoteAddr)
+	remoteHost := remoteRaw
+	if host, _, err := net.SplitHostPort(remoteRaw); err == nil && host != "" {
+		remoteHost = host
+	}
+	remoteAddr, err := netip.ParseAddr(strings.Trim(remoteHost, "[]"))
+	if err != nil {
+		return remoteHost
+	}
+	remoteAddr = remoteAddr.Unmap()
+
+	if !isTrustedProxy(remoteAddr, trustedProxies) {
+		return remoteAddr.String()
+	}
+
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		var lastValid netip.Addr
+		for i := len(parts) - 1; i >= 0; i-- {
+			candidate := strings.TrimSpace(parts[i])
+			if candidate == "" {
+				continue
+			}
+			addr, parseErr := netip.ParseAddr(strings.Trim(candidate, "[]"))
+			if parseErr != nil {
+				continue
+			}
+			addr = addr.Unmap()
+			lastValid = addr
+			if !isTrustedProxy(addr, trustedProxies) {
+				return addr.String()
+			}
+		}
+		if lastValid.IsValid() {
+			return lastValid.String()
+		}
+	}
+
+	if xRealIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); xRealIP != "" {
+		if addr, parseErr := netip.ParseAddr(strings.Trim(xRealIP, "[]")); parseErr == nil {
+			return addr.Unmap().String()
+		}
+	}
+
+	return remoteAddr.String()
+}
+
+type securityHeadersResponseWriter struct {
+	http.ResponseWriter
+	headersApplied bool
+}
+
+func (w *securityHeadersResponseWriter) applyDefaults() {
+	if w.headersApplied {
+		return
+	}
+	w.headersApplied = true
+	h := w.Header()
+	if h.Get("X-Content-Type-Options") == "" {
+		h.Set("X-Content-Type-Options", "nosniff")
+	}
+	if h.Get("X-Frame-Options") == "" {
+		h.Set("X-Frame-Options", "DENY")
+	}
+	if h.Get("Referrer-Policy") == "" {
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	}
+	if h.Get("Permissions-Policy") == "" {
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	}
+}
+
+func (w *securityHeadersResponseWriter) WriteHeader(code int) {
+	w.applyDefaults()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *securityHeadersResponseWriter) Write(p []byte) (int, error) {
+	w.applyDefaults()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *securityHeadersResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clientKey := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-		if idx := strings.Index(clientKey, ","); idx > 0 {
-			clientKey = strings.TrimSpace(clientKey[:idx])
+		sw := &securityHeadersResponseWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+		sw.applyDefaults()
+	})
+}
+
+func metricsAuthMiddleware(appEnv, token string, next http.Handler) http.Handler {
+	isProd := strings.EqualFold(strings.TrimSpace(appEnv), "production")
+	expected := strings.TrimSpace(token)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isProd && expected == "" {
+			next.ServeHTTP(w, r)
+			return
 		}
-		if clientKey == "" {
-			clientKey = strings.TrimSpace(r.RemoteAddr)
+		if expected == "" {
+			writeJSONError(w, http.StatusForbidden, "acesso a métricas desabilitado")
+			return
 		}
-		decision := limiter.Check("public-share", "ip:"+clientKey)
+
+		authz := strings.TrimSpace(r.Header.Get("Authorization"))
+		if len(authz) < 7 || !strings.EqualFold(authz[:7], "bearer ") {
+			writeJSONError(w, http.StatusUnauthorized, "token de métricas ausente")
+			return
+		}
+		provided := strings.TrimSpace(authz[7:])
+		if provided == "" {
+			writeJSONError(w, http.StatusUnauthorized, "token de métricas ausente")
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			writeJSONError(w, http.StatusForbidden, "token de métricas inválido")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func publicShareRateLimitMiddleware(limiter domain.RateLimiter, trustedProxies []netip.Prefix, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clientKey := extractClientIP(r, trustedProxies)
+		decision := limiter.Check("", "ip:"+clientKey)
 		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(decision.Limit))
 		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(decision.Remaining))
 		if !decision.Allowed {
@@ -783,17 +1001,11 @@ func publicShareRateLimitMiddleware(limiter domain.RateLimiter, next http.Handle
 	})
 }
 
-func authLoginRateLimitMiddleware(limiter domain.RateLimiter, next http.Handler) http.Handler {
+func authLoginRateLimitMiddleware(limiter domain.RateLimiter, trustedProxies []netip.Prefix, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && (r.URL.Path == "/auth/lldap/login" || r.URL.Path == "/auth/login") {
-			clientKey := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-			if idx := strings.Index(clientKey, ","); idx > 0 {
-				clientKey = strings.TrimSpace(clientKey[:idx])
-			}
-			if clientKey == "" {
-				clientKey = strings.TrimSpace(r.RemoteAddr)
-			}
-			decision := limiter.Check("auth-public", "ip:"+clientKey)
+		if r.Method == http.MethodPost && (r.URL.Path == "/auth/lldap/login" || r.URL.Path == "/auth/login" || r.URL.Path == "/auth/register") {
+			clientKey := extractClientIP(r, trustedProxies)
+			decision := limiter.Check("", "ip:"+clientKey)
 			w.Header().Set("X-RateLimit-Limit", strconv.Itoa(decision.Limit))
 			w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(decision.Remaining))
 			if !decision.Allowed {
