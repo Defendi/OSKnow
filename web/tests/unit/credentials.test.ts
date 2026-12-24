@@ -110,9 +110,18 @@ describe('Credenciais Programáticas (API Keys e Tokens MCP)', () => {
       onLoggedOut: vi.fn(),
     });
 
+    const trigger = await vi.waitFor(() => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-user-trigger"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    trigger.click();
+
     const openBtn = await vi.waitFor(() => {
       const btn = container.querySelector<HTMLButtonElement>(
-        '[data-testid="open-credentials-modal"]',
+        '[data-testid="ctx-menu-integrations"]',
       );
       expect(btn).not.toBeNull();
       return btn as HTMLButtonElement;
@@ -247,9 +256,18 @@ describe('Credenciais Programáticas (API Keys e Tokens MCP)', () => {
       onLoggedOut: vi.fn(),
     });
 
+    const trigger = await vi.waitFor(() => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-user-trigger"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    trigger.click();
+
     const openBtn = await vi.waitFor(() => {
       const btn = container.querySelector<HTMLButtonElement>(
-        '[data-testid="open-credentials-modal"]',
+        '[data-testid="ctx-menu-integrations"]',
       );
       expect(btn).not.toBeNull();
       return btn as HTMLButtonElement;

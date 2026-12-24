@@ -137,6 +137,10 @@ func classifyCoreOperation(method, path string) (resourceType, resourceID, actio
 		action = "clipper.capture"
 	default:
 		resourceType = "workspace"
+		action = "workspace." + strings.ToLower(method)
+		if len(parts) >= 5 && parts[3] == "workspaces" {
+			resourceID = parts[4]
+		}
 	}
 	return resourceType, resourceID, action
 }

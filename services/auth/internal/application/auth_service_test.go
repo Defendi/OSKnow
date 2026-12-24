@@ -200,6 +200,111 @@ func (m *memoryAuthRepo) FindOrCreateUserByOAuth(ctx context.Context, params dom
 	return user, ws, err
 }
 
+func (m *memoryAuthRepo) UpsertLLDAPUser(ctx context.Context, params domain.LLDAPIdentityParams) (*domain.User, *domain.Workspace, error) {
+	emailKey := strings.ToLower(params.Email)
+	var found *domain.User
+	for _, u := range m.usersByID {
+		if u.AuthProvider == "lldap" && u.ExternalID == params.ExternalID && params.ExternalID != "" {
+			found = u
+			break
+		}
+	}
+	if found == nil {
+		if existing, ok := m.usersByEmail[emailKey]; ok {
+			found = existing
+		}
+	}
+
+	now := time.Now().UTC()
+	if found != nil {
+		if !found.IsActive {
+			return nil, nil, domain.ErrAccountInactive
+		}
+		found.AuthProvider = "lldap"
+		found.ExternalID = params.ExternalID
+		found.PlatformRole = params.PlatformRole
+		found.EmailVerified = true
+		found.LastLoginAt = &now
+		found.UpdatedAt = now
+		ws, err := m.EnsurePersonalWorkspace(ctx, found.ID, params.WorkspaceName, params.WorkspaceSlug)
+		cp := *found
+		return &cp, ws, err
+	}
+
+	user := &domain.User{
+		ID:            m.nextID("user"),
+		Email:         emailKey,
+		Name:          params.Name,
+		AuthProvider:  "lldap",
+		ExternalID:    params.ExternalID,
+		PlatformRole:  params.PlatformRole,
+		EmailVerified: true,
+		IsActive:      true,
+		LastLoginAt:   &now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	m.usersByID[user.ID] = user
+	m.usersByEmail[emailKey] = user
+	ws, err := m.EnsurePersonalWorkspace(ctx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+	cp := *user
+	return &cp, ws, err
+}
+
+func (m *memoryAuthRepo) UpdateLastLoginAt(_ context.Context, userID string, loggedInAt time.Time) error {
+	if u, ok := m.usersByID[userID]; ok {
+		t := loggedInAt
+		u.LastLoginAt = &t
+	}
+	return nil
+}
+
+func (m *memoryAuthRepo) GetUserByID(_ context.Context, userID string) (*domain.User, error) {
+	u, ok := m.usersByID[userID]
+	if !ok {
+		return nil, nil
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (m *memoryAuthRepo) UpdateUserProfile(_ context.Context, params domain.UpdateUserProfileParams) (*domain.User, error) {
+	u, ok := m.usersByID[params.UserID]
+	if !ok {
+		return nil, domain.ErrUserNotFound
+	}
+	u.Name = params.Name
+	if params.AvatarURL != nil {
+		u.AvatarURL = *params.AvatarURL
+	}
+	u.ContactEmail = params.ContactEmail
+	u.JobTitle = params.JobTitle
+	u.Bio = params.Bio
+	u.UpdatedAt = time.Now().UTC()
+	cp := *u
+	return &cp, nil
+}
+
+func (m *memoryAuthRepo) UpdateUserAvatar(_ context.Context, userID, avatarURL string) error {
+	u, ok := m.usersByID[userID]
+	if !ok {
+		return domain.ErrUserNotFound
+	}
+	u.AvatarURL = avatarURL
+	u.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+func (m *memoryAuthRepo) UpdateUserPassword(_ context.Context, userID, passwordHash string) error {
+	u, ok := m.usersByID[userID]
+	if !ok {
+		return domain.ErrUserNotFound
+	}
+	u.PasswordHash = passwordHash
+	u.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 func newTestAuthService(now time.Time) (*AuthService, *memoryAuthRepo, *time.Time) {
 	repo := newMemoryAuthRepo()
 	hasher := infrastructure.NewArgon2idPasswordHasher()
@@ -576,5 +681,89 @@ func TestGoogleOAuth_SecurityValidations(t *testing.T) {
 	}
 	if len(repo.usersByID) != 0 {
 		t.Fatalf("não deveria criar usuário quando email_verified=false")
+	}
+}
+
+type stubLLDAPProvider struct {
+	authFn func(ctx context.Context, username, password string) (*domain.LLDAPUserInfo, error)
+}
+
+func (s *stubLLDAPProvider) Authenticate(ctx context.Context, username, password string) (*domain.LLDAPUserInfo, error) {
+	return s.authFn(ctx, username, password)
+}
+
+func TestLoginLLDAP_JITAdminDemotionInactiveAndUnavailable(t *testing.T) {
+	base := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	svc, repo, _ := newTestAuthService(base)
+	ctx := context.Background()
+
+	// 1. LLDAP desabilitado -> ErrLLDAPDisabled
+	if _, err := svc.LoginLLDAP(ctx, LLDAPLoginInput{Username: "admin.gotryx", Password: "Admin@123456"}); !errors.Is(err, domain.ErrLLDAPDisabled) {
+		t.Fatalf("esperava ErrLLDAPDisabled, obteve %v", err)
+	}
+	if status := svc.ProvidersStatus(); status.LLDAP {
+		t.Fatalf("esperava LLDAP=false quando não configurado")
+	}
+
+	isAdmin := true
+	lldapErr := error(nil)
+	svc.WithLLDAP(&stubLLDAPProvider{
+		authFn: func(_ context.Context, username, password string) (*domain.LLDAPUserInfo, error) {
+			if lldapErr != nil {
+				return nil, lldapErr
+			}
+			if password != "Admin@123456" {
+				return nil, domain.ErrInvalidCredentials
+			}
+			return &domain.LLDAPUserInfo{
+				UID:         username,
+				Email:       "admin@gotryx.local",
+				DisplayName: "Admin GoTryx",
+				IsAdmin:     isAdmin,
+			}, nil
+		},
+	}, true)
+
+	if status := svc.ProvidersStatus(); !status.LLDAP || !status.Local {
+		t.Fatalf("esperava LLDAP=true e Local=true, obteve %+v", status)
+	}
+
+	// 2. Senha vazia -> ErrInvalidInput
+	if _, err := svc.LoginLLDAP(ctx, LLDAPLoginInput{Username: "admin.gotryx", Password: ""}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("esperava ErrInvalidInput para senha vazia, obteve %v", err)
+	}
+
+	// 3. Primeiro login admin -> JIT cria usuário admin + workspace pessoal
+	res1, err := svc.LoginLLDAP(ctx, LLDAPLoginInput{Username: "admin.gotryx", Password: "Admin@123456"})
+	if err != nil {
+		t.Fatalf("login LLDAP admin falhou: %v", err)
+	}
+	if res1.User.PlatformRole != "admin" || res1.User.AuthProvider != "lldap" || res1.RawToken == "" {
+		t.Fatalf("resultado LLDAP admin inesperado: %+v", res1.User)
+	}
+	if !res1.Workspace.IsPersonal || res1.Workspace.Role != "Administrador" {
+		t.Fatalf("workspace pessoal não criado no JIT: %+v", res1.Workspace)
+	}
+
+	// 4. Remoção do grupo admin -> próximo login rebaixa platform_role para user preservando workspace
+	isAdmin = false
+	res2, err := svc.LoginLLDAP(ctx, LLDAPLoginInput{Username: "admin.gotryx", Password: "Admin@123456"})
+	if err != nil {
+		t.Fatalf("relogin LLDAP falhou: %v", err)
+	}
+	if res2.User.PlatformRole != "user" || res2.Workspace.ID != res1.Workspace.ID {
+		t.Fatalf("esperava rebaixamento para user preservando workspace: user=%+v ws=%+v", res2.User, res2.Workspace)
+	}
+
+	// 5. Conta desativada -> ErrAccountInactive
+	repo.usersByID[res1.User.ID].IsActive = false
+	if _, err := svc.LoginLLDAP(ctx, LLDAPLoginInput{Username: "admin.gotryx", Password: "Admin@123456"}); !errors.Is(err, domain.ErrAccountInactive) {
+		t.Fatalf("esperava ErrAccountInactive para conta desativada, obteve %v", err)
+	}
+
+	// 6. LLDAP indisponível -> ErrLLDAPUnavailable
+	lldapErr = domain.ErrLLDAPUnavailable
+	if _, err := svc.LoginLLDAP(ctx, LLDAPLoginInput{Username: "admin.gotryx", Password: "Admin@123456"}); !errors.Is(err, domain.ErrLLDAPUnavailable) {
+		t.Fatalf("esperava ErrLLDAPUnavailable, obteve %v", err)
 	}
 }

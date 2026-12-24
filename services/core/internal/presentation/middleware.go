@@ -14,6 +14,7 @@ const (
 	HeaderUserID        = "X-User-ID"
 	HeaderTenantID      = "X-Tenant-ID"
 	HeaderCorrelationID = "X-Correlation-ID"
+	HeaderPlatformRole  = "X-Platform-Role"
 )
 
 type contextKey string
@@ -22,6 +23,7 @@ const (
 	userIDContextKey        contextKey = "core_user_id"
 	tenantIDContextKey      contextKey = "core_tenant_id"
 	correlationIDContextKey contextKey = "core_correlation_id"
+	platformRoleContextKey  contextKey = "core_platform_role"
 )
 
 // UserIDFromContext retorna o user_id validado no contexto da requisição.
@@ -46,6 +48,14 @@ func CorrelationIDFromContext(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// IsPlatformAdminFromContext informa se o usuário autenticado possui papel global admin.
+func IsPlatformAdminFromContext(ctx context.Context) bool {
+	if v, ok := ctx.Value(platformRoleContextKey).(string); ok {
+		return strings.EqualFold(strings.TrimSpace(v), "admin")
+	}
+	return false
 }
 
 // RequireUserContext valida X-User-ID (fail-closed) e opcionalmente X-Tenant-ID.
@@ -73,6 +83,7 @@ func RequireUserContext(logger *slog.Logger, next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), userIDContextKey, userID)
 		ctx = context.WithValue(ctx, tenantIDContextKey, tenantID)
 		ctx = context.WithValue(ctx, correlationIDContextKey, corrID)
+		ctx = context.WithValue(ctx, platformRoleContextKey, strings.TrimSpace(r.Header.Get(HeaderPlatformRole)))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

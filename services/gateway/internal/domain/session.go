@@ -17,9 +17,11 @@ var (
 
 // SessionUser representa a identidade autenticada retornada pelo serviço auth.
 type SessionUser struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
-	Name  string `json:"name"`
+	ID           string `json:"id"`
+	Email        string `json:"email"`
+	Name         string `json:"name"`
+	AuthProvider string `json:"auth_provider,omitempty"`
+	PlatformRole string `json:"platform_role,omitempty"`
 }
 
 // SessionWorkspace representa o workspace ativo validado para a sessão.

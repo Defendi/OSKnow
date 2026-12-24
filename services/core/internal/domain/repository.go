@@ -9,7 +9,15 @@ import (
 type CreateWorkspaceParams struct {
 	Name        string
 	Slug        string
+	Description string
 	OwnerUserID string
+}
+
+// UpdateWorkspaceParams define os campos editáveis de um workspace.
+type UpdateWorkspaceParams struct {
+	WorkspaceID string
+	Name        string
+	Description string
 }
 
 // CreateInvitationParams define os dados para persistência de um convite com hash SHA-256.
@@ -25,7 +33,10 @@ type CreateInvitationParams struct {
 // WorkspaceRepository define a porta de persistência multi-tenant para workspaces, membros e convites.
 type WorkspaceRepository interface {
 	ListWorkspacesByUser(ctx context.Context, userID string) ([]Workspace, error)
+	CountWorkspacesByUser(ctx context.Context, userID string) (int, error)
 	CreateWorkspace(ctx context.Context, params CreateWorkspaceParams) (*Workspace, error)
+	UpdateWorkspace(ctx context.Context, params UpdateWorkspaceParams) (*Workspace, error)
+	DeleteWorkspace(ctx context.Context, workspaceID, userID string) error
 	GetWorkspaceForMember(ctx context.Context, workspaceID, userID string) (*Workspace, error)
 	GetMembership(ctx context.Context, workspaceID, userID string) (*WorkspaceMember, error)
 	ListMembers(ctx context.Context, workspaceID string) ([]WorkspaceMember, error)

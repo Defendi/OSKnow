@@ -10,7 +10,7 @@ import (
 
 const (
 	DefaultStorageLimitBytes int64 = 536870912 // 512 MiB
-	DefaultDocumentsLimit    int64 = 10000
+	DefaultDocumentsLimit    int64 = 100
 )
 
 // QuotaService gerencia leitura, atualização e aplicação estrita de quotas por Workspace.
@@ -99,6 +99,9 @@ func (s *QuotaService) CheckWriteQuota(ctx context.Context, workspaceID string, 
 	q, err := s.quotaRepo.GetQuotaUsage(ctx, workspaceID, s.defaultStorageLimit, s.defaultDocsLimit)
 	if err != nil {
 		return err
+	}
+	if q.WorkspaceStatus == "suspended" {
+		return domain.ErrWorkspaceSuspended
 	}
 	ComputeQuotaFlags(q)
 

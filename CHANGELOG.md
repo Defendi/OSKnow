@@ -5,6 +5,33 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.0.1] - 2026-12-23
+
+### Added
+
+#### Etapa 6 — SSO Corporativo, Governança Administrativa e Menu de Contexto (`OSK-50`, `OSK-51`, `OSK-49`)
+- **SSO Conta Corporativa via LLDAP (`OSK-50`):**
+  - Integração nativa de autenticação corporativa via LLDAP (`POST /auth/lldap/login`) no serviço `auth`, com busca de DN, validação de credenciais por bind LDAP e criação automática de Workspace pessoal no primeiro acesso.
+  - Sincronização de governança de grupo (`LLDAP_ADMIN_GROUP`, padrão `osknow_admin`) para atribuição automática e revogação do perfil Administrador global (`platform_role`) no login corporativo.
+  - Provisionamento local opcional via Docker Compose (`lldap`) e script de bootstrap `scripts/lldap-init.sh` para testes e desenvolvimento.
+  - Nova aba/opção **Conta Corporativa** na tela de login do Backoffice.
+- **Perfil Administrador e Governança de Plataforma (`OSK-51`):**
+  - Separação estrita entre papel de Workspace e papel global de plataforma (`platform_role = admin | user`), restringindo o acesso ao painel de **Observabilidade** e às rotas administrativas (`/api/v1/admin/*`) exclusivamente a Administradores da plataforma.
+  - Gestão global de **Usuários** com ativação/suspensão de contas, alteração de papel global e gestão de vínculos de Workspaces.
+  - Gestão global de **Workspaces** e **Cotas Dinâmicas**, ajustando o limite padrão de documentos por Workspace para **100 documentos** (`workspaces.max_documents` sincronizado com `workspace_quotas.documents_limit`), com edição em tempo real pelo Administrador.
+  - Painel de **Conexões API/MCP** para auditoria e revogação centralizada de chaves e integrações ativas.
+  - **Gráficos de Usabilidade** consolidados por período e Workspace via view analítica `v_workspace_usage_daily` (documentos criados, ingeridos, buscas, chamadas REST/MCP e usuários ativos).
+- **Menu de Contexto do Usuário, Perfil, Workspaces e Wiki Integrada (`OSK-49`):**
+  - Novo menu de contexto no rodapé da barra lateral esquerda com ações rápidas de **Editar Usuário**, **Editar Workspaces** e **Ajuda / Wiki**, preservando o botão **Sair** sempre visível e acessível.
+  - Limpeza e simplificação do cabeçalho principal do Backoffice para reduzir ruído visual.
+  - Modal **Editar Usuário** conectado aos novos endpoints `GET/PATCH /auth/me` (nome, e-mail de contato, cargo, avatar e biografia até 300 caracteres).
+  - Modal **Editar Workspaces** para criar, renomear, descrever e gerenciar Workspaces diretamente pelo menu do usuário.
+  - Modal **Ajuda / Wiki** embutido no Backoffice com guias práticos navegáveis de uso da plataforma.
+
+### Fixed
+- **Proxy local e limite de upload no Backoffice (`web/nginx.conf`):** configurado encaminhamento reverso de `/auth/`, `/api/` e `/health` para `gateway:8080` com resolução DNS dinâmica (`127.0.0.11`) e limite `client_max_body_size 25m` para importações de arquivos maiores sem erro `413 Request Entity Too Large`.
+- **Usabilidade na aba Usuários do painel Admin:** reposicionado o painel de **Vínculos de Workspaces** para o topo da aba Usuários, eliminando rolagem excessiva ao gerenciar permissões de membros.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added

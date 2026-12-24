@@ -21,16 +21,21 @@ func NewPostgresQuotaRepository(pool *pgxpool.Pool) *PostgresQuotaRepository {
 	return &PostgresQuotaRepository{pool: pool}
 }
 
-// GetQuotaUsage consulta os limites e o consumo ativo (documentos não deletados e arquivos ativos).
+// GetQuotaUsage consulta os limites, status do workspace e o consumo ativo (documentos não deletados e arquivos ativos).
 func (r *PostgresQuotaRepository) GetQuotaUsage(ctx context.Context, workspaceID string, defaultStorageLimitBytes, defaultDocumentsLimit int64) (*domain.WorkspaceQuota, error) {
 	storageLimit := defaultStorageLimitBytes
 	docsLimit := defaultDocumentsLimit
+	wsStatus := "active"
 
 	err := r.pool.QueryRow(ctx, `
-		SELECT storage_limit_bytes, documents_limit
-		FROM workspace_quotas
-		WHERE workspace_id = $1
-	`, workspaceID).Scan(&storageLimit, &docsLimit)
+		SELECT
+			COALESCE(wq.storage_limit_bytes, $2),
+			COALESCE(wq.documents_limit, w.max_documents, $3),
+			COALESCE(w.status, 'active')
+		FROM workspaces w
+		LEFT JOIN workspace_quotas wq ON wq.workspace_id = w.id
+		WHERE w.id = $1
+	`, workspaceID, defaultStorageLimitBytes, defaultDocumentsLimit).Scan(&storageLimit, &docsLimit, &wsStatus)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("erro ao consultar limites de quota: %w", err)
 	}
@@ -63,6 +68,7 @@ func (r *PostgresQuotaRepository) GetQuotaUsage(ctx context.Context, workspaceID
 
 	return &domain.WorkspaceQuota{
 		WorkspaceID:       workspaceID,
+		WorkspaceStatus:   wsStatus,
 		StorageUsedBytes:  storageUsed,
 		StorageLimitBytes: storageLimit,
 		DocumentsCount:    docsCount,
@@ -70,9 +76,23 @@ func (r *PostgresQuotaRepository) GetQuotaUsage(ctx context.Context, workspaceID
 	}, nil
 }
 
-// UpdateQuotaLimits cria ou atualiza os limites configurados do workspace.
+// UpdateQuotaLimits sincroniza atomicamente workspaces.max_documents e workspace_quotas.documents_limit na mesma transação.
 func (r *PostgresQuotaRepository) UpdateQuotaLimits(ctx context.Context, workspaceID string, storageLimitBytes, documentsLimit int64) (*domain.WorkspaceQuota, error) {
-	if _, err := r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao iniciar transação de quota: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workspaces
+		SET max_documents = $1, updated_at = now()
+		WHERE id = $2
+	`, documentsLimit, workspaceID); err != nil {
+		return nil, fmt.Errorf("erro ao atualizar max_documents do workspace: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO workspace_quotas (workspace_id, storage_limit_bytes, documents_limit)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (workspace_id)
@@ -81,6 +101,10 @@ func (r *PostgresQuotaRepository) UpdateQuotaLimits(ctx context.Context, workspa
 		              updated_at = now()
 	`, workspaceID, storageLimitBytes, documentsLimit); err != nil {
 		return nil, fmt.Errorf("erro ao atualizar limites de quota: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("erro ao confirmar atualização de quota: %w", err)
 	}
 	return r.GetQuotaUsage(ctx, workspaceID, storageLimitBytes, documentsLimit)
 }

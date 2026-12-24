@@ -17,6 +17,9 @@ const maxJSONBodyBytes = 1 << 20 // 1 MiB
 type WorkspaceUseCases interface {
 	ListWorkspaces(ctx context.Context, userID string) ([]domain.Workspace, error)
 	CreateWorkspace(ctx context.Context, userID, name string) (*domain.Workspace, error)
+	CreateWorkspaceWithDescription(ctx context.Context, userID, name, description string) (*domain.Workspace, error)
+	UpdateWorkspace(ctx context.Context, actorUserID, workspaceID, name, description string, isPlatformAdmin bool) (*domain.Workspace, error)
+	DeleteWorkspace(ctx context.Context, actorUserID, workspaceID string) error
 	GetWorkspace(ctx context.Context, userID, workspaceID string) (*domain.Workspace, error)
 	ListMembers(ctx context.Context, userID, workspaceID string) ([]domain.WorkspaceMember, error)
 	UpdateMemberRole(ctx context.Context, actorUserID, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error)
@@ -43,7 +46,13 @@ func NewWorkspaceHandler(service WorkspaceUseCases, logger *slog.Logger) *Worksp
 }
 
 type createWorkspaceRequest struct {
-	Name string `json:"name"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+type updateWorkspaceRequest struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 type updateMemberRoleRequest struct {
@@ -79,7 +88,7 @@ func (h *WorkspaceHandler) CreateWorkspace(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	ws, err := h.service.CreateWorkspace(r.Context(), userID, req.Name)
+	ws, err := h.service.CreateWorkspaceWithDescription(r.Context(), userID, req.Name, req.Description)
 	if err != nil {
 		h.handleDomainError(w, r, err, "create_workspace")
 		return
@@ -87,6 +96,56 @@ func (h *WorkspaceHandler) CreateWorkspace(w http.ResponseWriter, r *http.Reques
 
 	h.logger.Info("workspace_created", "user_id", userID, "workspace_id", ws.ID, "correlation_id", CorrelationIDFromContext(r.Context()))
 	writeJSON(w, http.StatusCreated, map[string]any{"workspace": ws})
+}
+
+// UpdateWorkspace processa PATCH /api/v1/workspaces/{workspaceID}.
+func (h *WorkspaceHandler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
+	actorUserID := UserIDFromContext(r.Context())
+	workspaceID := r.PathValue("workspaceID")
+
+	var req updateWorkspaceRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "payload JSON inválido")
+		return
+	}
+
+	ws, err := h.service.UpdateWorkspace(
+		r.Context(),
+		actorUserID,
+		workspaceID,
+		req.Name,
+		req.Description,
+		IsPlatformAdminFromContext(r.Context()),
+	)
+	if err != nil {
+		h.handleDomainError(w, r, err, "update_workspace")
+		return
+	}
+
+	h.logger.Info("workspace_updated",
+		"user_id", actorUserID,
+		"workspace_id", ws.ID,
+		"correlation_id", CorrelationIDFromContext(r.Context()),
+	)
+	writeJSON(w, http.StatusOK, map[string]any{"workspace": ws})
+}
+
+// DeleteWorkspace processa DELETE /api/v1/workspaces/{workspaceID}.
+func (h *WorkspaceHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
+	actorUserID := UserIDFromContext(r.Context())
+	workspaceID := r.PathValue("workspaceID")
+
+	if err := h.service.DeleteWorkspace(r.Context(), actorUserID, workspaceID); err != nil {
+		h.handleDomainError(w, r, err, "delete_workspace")
+		return
+	}
+
+	h.logger.Info("workspace_deleted",
+		"user_id", actorUserID,
+		"workspace_id", workspaceID,
+		"correlation_id", CorrelationIDFromContext(r.Context()),
+	)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GetWorkspace processa GET /api/v1/workspaces/{workspaceID}.
@@ -223,6 +282,11 @@ func handleDomainError(w http.ResponseWriter, r *http.Request, logger *slog.Logg
 	switch {
 	case errors.Is(err, domain.ErrUnauthorized):
 		writeError(w, http.StatusUnauthorized, err.Error())
+	case errors.Is(err, domain.ErrWorkspaceSuspended):
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": err.Error(),
+			"code":  "workspace_suspended",
+		})
 	case errors.Is(err, domain.ErrQuotaExceeded):
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error": err.Error(),

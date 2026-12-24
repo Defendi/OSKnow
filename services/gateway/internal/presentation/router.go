@@ -28,6 +28,7 @@ type authIdentity struct {
 	userID           string
 	tenantID         string
 	authMethod       string
+	platformRole     string
 	credentialKey    string
 	credentialPrefix string
 }
@@ -120,7 +121,11 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 	writeGuard := health.WriteGuard(cfg.HealthChecks["postgres"])
 
 	// Rotas públicas de autenticação (/auth/*) preservando Set-Cookie, Location e status HTTP.
-	guardedAuthProxy := writeGuard(authProxy)
+	var authHandler http.Handler = authProxy
+	if cfg.RateLimiter != nil {
+		authHandler = authLoginRateLimitMiddleware(cfg.RateLimiter, authProxy)
+	}
+	guardedAuthProxy := writeGuard(authHandler)
 	mux.Handle("/auth/", guardedAuthProxy)
 	mux.Handle("/auth", guardedAuthProxy)
 
@@ -138,7 +143,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 
 	// Rotas protegidas da API (/api/*) com validação fail-closed (sessão humana ou API Key em rotas de workspace).
 	apiUpstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isWorkspaceCredentialPath(r.URL.Path) {
+		if isMePath(r.URL.Path) || isWorkspaceCredentialPath(r.URL.Path) {
 			authProtectedProxy.ServeHTTP(w, r)
 			return
 		}
@@ -146,19 +151,39 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 			auditProxy.ServeHTTP(w, r)
 			return
 		}
-		if managementProxy != nil && isOpsPath(r.URL.Path) {
+		if managementProxy != nil && isPlatformAdminPath(r.URL.Path) {
 			managementProxy.ServeHTTP(w, r)
 			return
 		}
 		if searchProxy != nil && isWorkspaceSearchPath(r.URL.Path) {
+			if id, ok := r.Context().Value(authIdentityContextKey).(*authIdentity); ok && id != nil {
+				actorType := audit.ActorHuman
+				if id.authMethod == "api_key" {
+					actorType = audit.ActorSystem
+				}
+				wsID, _ := extractWorkspaceIDFromPath(r.URL.Path)
+				if wsID == "" {
+					wsID = id.tenantID
+				}
+				auditPub.Publish(audit.AuditEvent{
+					WorkspaceID:      wsID,
+					ActorType:        actorType,
+					ActorID:          id.userID,
+					CredentialPrefix: id.credentialPrefix,
+					ResourceType:     "search",
+					Action:           "search.execute",
+					Outcome:          audit.OutcomeSuccess,
+					CorrelationID:    CorrelationIDFromContext(r.Context()),
+				})
+			}
 			searchProxy.ServeHTTP(w, r)
 			return
 		}
 		coreProxy.ServeHTTP(w, r)
 	})
-	var apiHandler http.Handler = apiUpstream
+	var apiHandler http.Handler = requirePlatformAdmin(auditPub, apiUpstream)
 	if cfg.RateLimiter != nil {
-		apiHandler = rateLimitMiddleware(cfg.RateLimiter, auditPub, apiUpstream)
+		apiHandler = rateLimitMiddleware(cfg.RateLimiter, auditPub, apiHandler)
 	}
 	protectedAPI := writeGuard(requireAPIAuth(cfg.SessionValidator, apiKeyValidator, auditPub, logger, apiHandler))
 	mux.Handle("/api/", protectedAPI)
@@ -193,6 +218,62 @@ func isOpsPath(path string) bool {
 	return trimmed == "/api/v1/ops" || strings.HasPrefix(trimmed, "/api/v1/ops/")
 }
 
+func isAdminPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	return trimmed == "/api/v1/admin" || strings.HasPrefix(trimmed, "/api/v1/admin/")
+}
+
+func isObservabilityPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	if isOpsPath(trimmed) {
+		return true
+	}
+	if trimmed == "/api/v1/observability" || strings.HasPrefix(trimmed, "/api/v1/observability/") {
+		return true
+	}
+	return trimmed == "/api/v1/services/health"
+}
+
+func isPlatformAdminPath(path string) bool {
+	return isAdminPath(path) || isObservabilityPath(path)
+}
+
+func requirePlatformAdmin(auditPub audit.Publisher, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isPlatformAdminPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		id, ok := r.Context().Value(authIdentityContextKey).(*authIdentity)
+		if !ok || id == nil {
+			writeJSONError(w, http.StatusUnauthorized, "sessão inválida ou expirada")
+			return
+		}
+
+		if id.authMethod == "api_key" || id.platformRole != "admin" {
+			actorType := audit.ActorHuman
+			if id.authMethod == "api_key" {
+				actorType = audit.ActorSystem
+			}
+			auditPub.Publish(audit.AuditEvent{
+				WorkspaceID:      id.tenantID,
+				ActorType:        actorType,
+				ActorID:          id.userID,
+				CredentialPrefix: id.credentialPrefix,
+				ResourceType:     "admin_rbac",
+				Action:           r.Method + " " + r.URL.Path,
+				Outcome:          audit.OutcomeDenied,
+				CorrelationID:    CorrelationIDFromContext(r.Context()),
+			})
+			writeJSONError(w, http.StatusForbidden, "acesso restrito a administradores da plataforma")
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
 func isWorkspaceSearchPath(path string) bool {
 	trimmed := strings.TrimSuffix(path, "/")
 	const prefix = "/api/v1/workspaces/"
@@ -213,6 +294,11 @@ func isWorkspaceAuditPath(path string) bool {
 	rest := strings.TrimPrefix(trimmed, prefix)
 	parts := strings.Split(rest, "/")
 	return len(parts) >= 2 && parts[0] != "" && parts[1] == "audit-events"
+}
+
+func isMePath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	return trimmed == "/api/v1/me" || strings.HasPrefix(trimmed, "/api/v1/me/")
 }
 
 func isWorkspaceCredentialPath(path string) bool {
@@ -265,11 +351,16 @@ func requireSession(validator domain.SessionValidator, logger *slog.Logger, next
 			return
 		}
 
+		platformRole := strings.TrimSpace(info.User.PlatformRole)
+		if platformRole == "" {
+			platformRole = "user"
+		}
 		setAuditContext(r.Context(), info.User.ID, info.Workspace.ID)
 		ctx := context.WithValue(r.Context(), sessionInfoContextKey, info)
 		ctx = context.WithValue(ctx, authIdentityContextKey, &authIdentity{
 			userID:        info.User.ID,
 			tenantID:      info.Workspace.ID,
+			platformRole:  platformRole,
 			credentialKey: "user:" + info.User.ID,
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -279,8 +370,30 @@ func requireSession(validator domain.SessionValidator, logger *slog.Logger, next
 func requireAPIAuth(sessionValidator domain.SessionValidator, apiKeyValidator domain.APIKeyValidator, auditPub audit.Publisher, logger *slog.Logger, next http.Handler) http.Handler {
 	sessionHandler := requireSession(sessionValidator, logger, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Gestão de api-keys, mcp-tokens, consulta de audit-events e rotas /api/v1/ops/* exigem estritamente sessão humana.
-		if isWorkspaceCredentialPath(r.URL.Path) || isWorkspaceAuditPath(r.URL.Path) || isOpsPath(r.URL.Path) {
+		// Rotas administrativas e de observabilidade exigem estritamente sessão humana de administrador global.
+		if isPlatformAdminPath(r.URL.Path) {
+			if rawAPIKey, hasAPIKey := extractAPIKey(r); hasAPIKey {
+				if _, cookieErr := r.Cookie(SessionCookieName); cookieErr != nil {
+					auditPub.Publish(audit.AuditEvent{
+						WorkspaceID:      "platform",
+						ActorType:        audit.ActorSystem,
+						ActorID:          "api_key",
+						CredentialPrefix: rawAPIKey,
+						ResourceType:     "admin_rbac",
+						Action:           r.Method + " " + r.URL.Path,
+						Outcome:          audit.OutcomeDenied,
+						CorrelationID:    CorrelationIDFromContext(r.Context()),
+					})
+					writeJSONError(w, http.StatusForbidden, "rotas administrativas exigem sessão humana de administrador")
+					return
+				}
+			}
+			sessionHandler.ServeHTTP(w, r)
+			return
+		}
+
+		// Perfil pessoal (/api/v1/me*), gestão de api-keys, mcp-tokens e consulta de audit-events exigem estritamente sessão humana.
+		if isMePath(r.URL.Path) || isWorkspaceCredentialPath(r.URL.Path) || isWorkspaceAuditPath(r.URL.Path) {
 			sessionHandler.ServeHTTP(w, r)
 			return
 		}
@@ -556,11 +669,23 @@ func newReverseProxy(target *url.URL, injectIdentity bool, logger *slog.Logger) 
 					if id.authMethod != "" {
 						pr.Out.Header.Set(HeaderAuthMethod, id.authMethod)
 					}
+					role := id.platformRole
+					if role == "" || id.authMethod == "api_key" {
+						role = "user"
+					}
+					pr.Out.Header.Set(HeaderPlatformRole, role)
+					pr.Out.Header.Set(HeaderUserIsAdmin, strconv.FormatBool(role == "admin"))
 				} else if info, ok := pr.In.Context().Value(sessionInfoContextKey).(*domain.SessionInfo); ok && info != nil {
 					pr.Out.Header.Set(HeaderUserID, info.User.ID)
 					if info.Workspace != nil {
 						pr.Out.Header.Set(HeaderTenantID, info.Workspace.ID)
 					}
+					role := strings.TrimSpace(info.User.PlatformRole)
+					if role == "" {
+						role = "user"
+					}
+					pr.Out.Header.Set(HeaderPlatformRole, role)
+					pr.Out.Header.Set(HeaderUserIsAdmin, strconv.FormatBool(role == "admin"))
 				}
 			}
 		},
@@ -590,4 +715,31 @@ func parseServiceURL(name, raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("gateway: %s inválida (%q)", name, raw)
 	}
 	return u, nil
+}
+
+func authLoginRateLimitMiddleware(limiter domain.RateLimiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && (r.URL.Path == "/auth/lldap/login" || r.URL.Path == "/auth/login") {
+			clientKey := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+			if idx := strings.Index(clientKey, ","); idx > 0 {
+				clientKey = strings.TrimSpace(clientKey[:idx])
+			}
+			if clientKey == "" {
+				clientKey = strings.TrimSpace(r.RemoteAddr)
+			}
+			decision := limiter.Check("auth-public", "ip:"+clientKey)
+			w.Header().Set("X-RateLimit-Limit", strconv.Itoa(decision.Limit))
+			w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(decision.Remaining))
+			if !decision.Allowed {
+				retryAfter := decision.RetryAfterSeconds
+				if retryAfter < 1 {
+					retryAfter = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				writeJSONError(w, http.StatusTooManyRequests, "limite de tentativas de login excedido; tente novamente em instantes")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }

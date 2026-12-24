@@ -9,7 +9,7 @@
 
 | Dimensão | Valor |
 |---|---|
-| Frontend (Web / Backoffice) | HTML5 + TypeScript (Login + SSO Google OAuth 2.0 / OIDC; visualização em Cadernos; Design System *Digital Binder* Claro/Escuro em `docs/design/DESIGN-SYSTEM.md` e ícones em `docs/images/`) |
+| Frontend (Web / Backoffice) | HTML5 + TypeScript (Login + SSO Google OAuth 2.0 / OIDC + SSO LLDAP; visualização em Cadernos; Painel Administrativo e Wiki; Design System *Digital Binder* Claro/Escuro em `docs/design/DESIGN-SYSTEM.md` e ícones em `docs/images/`) |
 | Frontend (Clipper) | TypeScript, React, Tailwind CSS, Vite, WebExtensions (Manifest V3), IndexedDB (ícones em `docs/images/icons/`) |
 | Backend Core & Gerenciamento | Go (Golang) — 100% em microsserviços isolados em containers Docker |
 | Backend Ingestão, Search & MCP | Python — FastAPI + FastMCP em containers Docker separados |
@@ -73,6 +73,7 @@ OSKnow/
 | RabbitMQ | Mensageria / Fila | Broker já existente no ambiente do servidor; mensagens idempotentes com `ack` explícito e Dead Letter Queue (DLQ) | Infraestrutura |
 | Filesystem / S3 Adapter | Armazenamento de Objetos | Volume Docker local como padrão; interface plugável para migração/uso com S3 ou buckets compatíveis | Infraestrutura |
 | Google Identity (OAuth 2.0 / OIDC) | Autenticação / SSO | Fluxo padrão OAuth 2.0 / OpenID Connect; validação estrita de tokens e isolamento de segredos de cliente | Externo (Google) |
+| LLDAP (LDAP v3) | Autenticação Corporativa / RBAC | Conexão interna via porta `3890` (`composes_gotryx_net` em produção / `osknow-net` em dev); escape RFC 4514/4515, bloqueio de bind anônimo e sincronização de `LLDAP_ADMIN_GROUP` | Infraestrutura GoTryx |
 | Docker Engine / Compose | Runtime e Orquestração | Todos os microsserviços Go e Python executam em containers isolados com `healthcheck` e build reproduzível | Infraestrutura |
 | Clientes MCP / Aplicações REST | Consumidores externos | Acesso restrito exclusivamente via REST API ou FastMCP; acesso direto ao banco de dados é proibido | Externo |
 
@@ -124,6 +125,7 @@ Design defensivo **fail-closed**: falhas de validação de entrada, autenticaç�
 | 0001 | Definição da Stack em 3 Ambientes, Microsserviços em Docker e Backoffice HTML5 | 2026-12-17 | ACEITO | [0001-stack-microsservicos-e-backoffice.md](./decisions/0001-stack-microsservicos-e-backoffice.md) |
 | 0002 | Persistência, Mensageria, Motor de Busca/Embeddings, Orquestração e Observabilidade | 2026-12-17 | ACEITO | [0002-persistencia-mensageria-busca-e-observabilidade.md](./decisions/0002-persistencia-mensageria-busca-e-observabilidade.md) |
 | 0003 | Modelo de Dados, Multi-Tenant, Sessão, Perfis de Acesso, Versionamento e Licença | 2026-12-17 | ACEITO | [0003-modelo-dados-multitenant-sessao-e-licenca.md](./decisions/0003-modelo-dados-multitenant-sessao-e-licenca.md) |
+| 0004 | SSO via LLDAP, RBAC Global de Plataforma, Cotas Dinâmicas e Telemetria de Usabilidade | 2026-12-23 | ACEITO | [0004-sso-lldap-rbac-plataforma-e-governanca.md](./decisions/0004-sso-lldap-rbac-plataforma-e-governanca.md) |
 
 ---
 
@@ -138,3 +140,4 @@ Os requisitos técnicos específicos de cada etapa do roadmap estão detalhados 
 | `TRD-003` | Etapa 3 — Knowledge | `PRD-004` | [TRD-003-etapa-3-knowledge.md](./trds/TRD-003-etapa-3-knowledge.md) |
 | `TRD-004` | Etapa 4 — Agents & Integrations | `PRD-005` | [TRD-004-etapa-4-agents-e-integracoes.md](./trds/TRD-004-etapa-4-agents-e-integracoes.md) |
 | `TRD-005` | Etapa 5 — Maturity | `PRD-006` | [TRD-005-etapa-5-maturity.md](./trds/TRD-005-etapa-5-maturity.md) |
+| `TRD-006` | Etapa 6 — v1.1 (LLDAP, Admin & Menu de Contexto) | `PRD-007` | [TRD-006-etapa-6-lldap-admin-e-menu-contexto.md](./trds/TRD-006-etapa-6-lldap-admin-e-menu-contexto.md) |

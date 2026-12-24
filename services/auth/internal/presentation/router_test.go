@@ -20,6 +20,8 @@ import (
 type stubAuthUseCases struct {
 	registerFn       func(ctx context.Context, input application.RegisterInput) (*domain.AuthResult, error)
 	loginFn          func(ctx context.Context, input application.LoginInput) (*domain.AuthResult, error)
+	loginLLDAPFn     func(ctx context.Context, input application.LLDAPLoginInput) (*domain.AuthResult, error)
+	providersFn      func() domain.AuthProvidersStatus
 	logoutFn         func(ctx context.Context, rawToken string) error
 	getSessionFn     func(ctx context.Context, rawToken string) (*domain.SessionInfo, error)
 	startGoogleFn    func(returnTo string) (string, string, time.Time, error)
@@ -32,6 +34,20 @@ func (s *stubAuthUseCases) Register(ctx context.Context, input application.Regis
 
 func (s *stubAuthUseCases) Login(ctx context.Context, input application.LoginInput) (*domain.AuthResult, error) {
 	return s.loginFn(ctx, input)
+}
+
+func (s *stubAuthUseCases) LoginLLDAP(ctx context.Context, input application.LLDAPLoginInput) (*domain.AuthResult, error) {
+	if s.loginLLDAPFn != nil {
+		return s.loginLLDAPFn(ctx, input)
+	}
+	return nil, domain.ErrLLDAPDisabled
+}
+
+func (s *stubAuthUseCases) ProvidersStatus() domain.AuthProvidersStatus {
+	if s.providersFn != nil {
+		return s.providersFn()
+	}
+	return domain.AuthProvidersStatus{Google: true, LLDAP: true, Local: true}
 }
 
 func (s *stubAuthUseCases) Logout(ctx context.Context, rawToken string) error {
@@ -361,7 +377,7 @@ func TestAuth_WriteGuard_BlocksWritesOnDBFailure(t *testing.T) {
 		"postgres": func(ctx context.Context) error { return errors.New("db down") },
 	}, NewAuthHandler(stub, true, nil))
 
-	for _, path := range []string{"/auth/register", "/auth/login", "/auth/logout"} {
+	for _, path := range []string{"/auth/register", "/auth/login", "/auth/lldap/login", "/auth/logout"} {
 		useCaseCalled = false
 		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{}`))
 		rec := httptest.NewRecorder()
@@ -373,5 +389,97 @@ func TestAuth_WriteGuard_BlocksWritesOnDBFailure(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("POST %s: esperava 503, obtido %d (%s)", path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestLLDAPLoginAndProvidersHandlers(t *testing.T) {
+	expires := time.Now().UTC().Add(24 * time.Hour)
+	stub := &stubAuthUseCases{
+		providersFn: func() domain.AuthProvidersStatus {
+			return domain.AuthProvidersStatus{Google: true, LLDAP: true, Local: true}
+		},
+		loginLLDAPFn: func(_ context.Context, input application.LLDAPLoginInput) (*domain.AuthResult, error) {
+			if input.Password == "" {
+				return nil, domain.ErrInvalidInput
+			}
+			switch input.Username {
+			case "admin.gotryx":
+				return &domain.AuthResult{
+					User: domain.User{
+						ID:           "u-admin",
+						Email:        "admin@gotryx.local",
+						Name:         "Admin GoTryx",
+						AuthProvider: "lldap",
+						PlatformRole: "admin",
+						IsActive:     true,
+					},
+					Workspace: domain.Workspace{ID: "ws-1", Name: "Workspace Admin", IsPersonal: true, Role: "Administrador"},
+					RawToken:  "lldap-session-token",
+					ExpiresAt: expires,
+				}, nil
+			case "inactive.gotryx":
+				return nil, domain.ErrAccountInactive
+			case "down.gotryx":
+				return nil, domain.ErrLLDAPUnavailable
+			default:
+				return nil, domain.ErrInvalidCredentials
+			}
+		},
+	}
+
+	router := NewRouter(nil, NewAuthHandler(stub, true, nil))
+
+	// GET /auth/providers
+	provReq := httptest.NewRequest(http.MethodGet, "/auth/providers", nil)
+	provRec := httptest.NewRecorder()
+	router.ServeHTTP(provRec, provReq)
+	if provRec.Code != http.StatusOK || !strings.Contains(provRec.Body.String(), `"lldap":true`) {
+		t.Fatalf("GET /auth/providers inesperado: code=%d body=%s", provRec.Code, provRec.Body.String())
+	}
+
+	// POST /auth/lldap/login sucesso admin
+	okReq := httptest.NewRequest(http.MethodPost, "/auth/lldap/login", bytes.NewBufferString(`{"username":"admin.gotryx","password":"Admin@123456"}`))
+	okRec := httptest.NewRecorder()
+	router.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK, obteve %d (%s)", okRec.Code, okRec.Body.String())
+	}
+	if !strings.Contains(okRec.Body.String(), `"platform_role":"admin"`) {
+		t.Fatalf("esperava platform_role=admin no payload: %s", okRec.Body.String())
+	}
+	if len(okRec.Result().Cookies()) != 1 || okRec.Result().Cookies()[0].Name != sessionCookieName {
+		t.Fatalf("esperava cookie osknow_session no login LLDAP")
+	}
+
+	// POST /auth/lldap/login senha vazia -> 400
+	emptyReq := httptest.NewRequest(http.MethodPost, "/auth/lldap/login", bytes.NewBufferString(`{"username":"admin.gotryx","password":""}`))
+	emptyRec := httptest.NewRecorder()
+	router.ServeHTTP(emptyRec, emptyReq)
+	if emptyRec.Code != http.StatusBadRequest {
+		t.Fatalf("esperava 400 para senha vazia, obteve %d", emptyRec.Code)
+	}
+
+	// POST /auth/lldap/login credenciais inválidas -> 401 genérico
+	badReq := httptest.NewRequest(http.MethodPost, "/auth/lldap/login", bytes.NewBufferString(`{"username":"unknown","password":"wrong"}`))
+	badRec := httptest.NewRecorder()
+	router.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized || !strings.Contains(badRec.Body.String(), "Usuário ou senha inválidos") {
+		t.Fatalf("esperava 401 genérico, obteve %d (%s)", badRec.Code, badRec.Body.String())
+	}
+
+	// POST /auth/lldap/login conta desativada -> 403 sem cookie
+	inactReq := httptest.NewRequest(http.MethodPost, "/auth/lldap/login", bytes.NewBufferString(`{"username":"inactive.gotryx","password":"ok"}`))
+	inactRec := httptest.NewRecorder()
+	router.ServeHTTP(inactRec, inactReq)
+	if inactRec.Code != http.StatusForbidden || len(inactRec.Result().Cookies()) != 0 {
+		t.Fatalf("esperava 403 sem cookie para conta inativa, obteve %d cookies=%d", inactRec.Code, len(inactRec.Result().Cookies()))
+	}
+
+	// POST /auth/lldap/login LLDAP indisponível -> 503
+	downReq := httptest.NewRequest(http.MethodPost, "/auth/lldap/login", bytes.NewBufferString(`{"username":"down.gotryx","password":"ok"}`))
+	downRec := httptest.NewRecorder()
+	router.ServeHTTP(downRec, downReq)
+	if downRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("esperava 503 para LLDAP indisponível, obteve %d", downRec.Code)
 	}
 }

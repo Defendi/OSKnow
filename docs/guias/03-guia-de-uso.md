@@ -8,9 +8,9 @@ Neste capítulo, você vai acompanhar um dia completo de Marina dentro do OSKnow
 
 ## 1. Entrando e deixando a tela com a sua cara
 
-Marina abre o navegador em `http://localhost:3000` (ou `http://localhost:8080`) e entra com seu e-mail e senha — ou com o botão **Entrar com Google**, quando configurado.
+Marina abre o navegador em `http://localhost:3000` (ou `http://localhost:8080`) e entra usando **e-mail e senha**, o botão **Entrar com Google** ou a opção **Conta Corporativa** (quando o diretório LLDAP da empresa está conectado).
 
-Logo no canto superior direito, dois botões ajudam a deixar o ambiente confortável:
+Logo no canto superior direito, o cabeçalho limpo destaca os controles essenciais para deixar o ambiente confortável:
 
 - **Tema Escuro / Tema Claro:** alterna instantaneamente entre o visual claro (ótimo para o dia) e o modo escuro (perfeito para leituras à noite).
 - **`☰` (na esquerda) e `Ocultar / Inspetor` (na direita):** recolhem ou mostram as barras laterais. Quando Marina quer ler um texto longo sem distrações, ela recolhe as duas e fica apenas com a página aberta na frente.
@@ -120,16 +120,24 @@ No rodapé da barra lateral esquerda, Marina sempre bate o olho na barrinha **Us
 - **A partir de 80%:** o OSKnow mostra um aviso amigável amarelo no topo para você saber que o espaço está chegando perto do fim.
 - **Ao chegar em 100%:** para proteger o sistema, a criação de novos documentos e importações fica pausada temporariamente — mas **você continua podendo ler, buscar e excluir documentos antigos** para liberar espaço.
 
+Logo abaixo da barrinha de uso, no rodapé da barra lateral, fica o **Menu de Contexto do Usuário** ao lado do botão **Sair** (sempre visível para encerrar a sessão com um clique). Ao abrir o menu do seu perfil, Marina encontra três atalhos rápidos:
+
+- **Editar Usuário:** atualiza nome, e-mail de contato, cargo, avatar e uma breve bio.
+- **Editar Workspaces:** cria novos Workspaces ou edita nome, descrição e detalhes dos Workspaces que ela gerencia.
+- **Ajuda / Wiki:** abre a central de ajuda integrada dentro do próprio OSKnow, sem precisar sair da tela para consultar como usar cada recurso.
+
 ---
 
-## 9. Visão rápida para administradores: Painel de Saúde (Observabilidade)
+## 9. Visão rápida para administradores: Painel de Saúde e Governança
 
-Como Marina criou o próprio Workspace, ela é administradora e vê um botão extra na barra superior: **Observabilidade**.
+Quando uma conta possui o perfil **Administrador da plataforma** (atribuído diretamente ou sincronizado pelo grupo administrativo da Conta Corporativa), ela passa a ver o acesso exclusivo ao painel de **Observabilidade e Administração**.
 
-Quando ela quer conferir se todos os motores do OSKnow estão trabalhando bem, ela clica ali e abre **Observabilidade e Filas (Admin)**, que mostra duas tabelas simples:
+Ali, o administrador acompanha toda a operação em um só lugar:
 
-- **Saúde dos Microsserviços:** lista cada serviço do OSKnow, se está saudável (`healthy` / `ok`), o tempo de resposta em milissegundos e se houve algum erro.
-- **Filas RabbitMQ & DLQ:** mostra quantos arquivos ou eventos estão na fila de processamento. Se algum arquivo falhou várias vezes e foi parar na fila de erros (**DLQ**), ela pode clicar em **Inspecionar DLQ** para ver o motivo ou em **Reprocessar DLQ** para tentar novamente com um clique.
+- **Saúde dos Microsserviços e Filas RabbitMQ & DLQ:** monitora o status (`healthy` / `ok`) de cada serviço, tempos de resposta e filas de processamento, podendo clicar em **Inspecionar DLQ** ou **Reprocessar DLQ** em caso de falhas.
+- **Usuários e Vínculos:** ativa ou suspende contas, ajusta papéis globais e gerencia os vínculos de cada usuário aos Workspaces direto no painel do topo da aba.
+- **Workspaces Globais e Cotas:** visualiza todos os Workspaces da instância e ajusta limites de documentos (cota padrão de 100 documentos por Workspace).
+- **Conexões API/MCP e Gráficos de Usabilidade:** audita integrações ativas e acompanha gráficos diários de documentos criados, importados, buscas e atividade dos usuários.
 
 ---
 

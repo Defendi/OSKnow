@@ -7,17 +7,40 @@ export const UserSchema = z.object({
   id: z.string(),
   email: z.string().email(),
   name: z.string(),
+  auth_provider: z.enum(['local', 'google', 'lldap']).optional(),
+  platform_role: z.enum(['admin', 'user']).optional(),
   email_verified: z.boolean().optional().default(false),
   is_active: z.boolean().optional().default(true),
+  avatar_url: z.string().optional(),
+  contact_email: z.string().optional(),
+  job_title: z.string().optional(),
+  bio: z.string().optional(),
+  last_login_at: z.string().nullable().optional(),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });
 export type User = z.infer<typeof UserSchema>;
 
+export const UserProfileSchema = UserSchema.extend({
+  can_change_password: z.boolean().optional().default(false),
+});
+export type UserProfile = z.infer<typeof UserProfileSchema>;
+
+export const AuthProvidersSchema = z.object({
+  google: z.boolean().optional().default(true),
+  lldap: z.boolean().optional().default(false),
+  local: z.boolean().optional().default(true),
+});
+export type AuthProviders = z.infer<typeof AuthProvidersSchema>;
+
 export const WorkspaceSchema = z.object({
   id: z.string(),
   name: z.string(),
   slug: z.string(),
+  description: z.string().optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+  max_documents: z.number().int().optional(),
+  documents_count: z.number().int().optional(),
   is_personal: z.boolean().optional().default(false),
   owner_user_id: z.string(),
   role: z.string().optional(),
@@ -25,6 +48,10 @@ export const WorkspaceSchema = z.object({
   updated_at: z.string().optional(),
 });
 export type Workspace = z.infer<typeof WorkspaceSchema>;
+
+export function isPlatformAdmin(user?: Pick<User, 'platform_role'> | null): boolean {
+  return user?.platform_role === 'admin';
+}
 
 export const SessionResponseSchema = z.object({
   user: UserSchema,
@@ -302,6 +329,7 @@ export type MCPTokenCreated = z.infer<typeof MCPTokenCreatedSchema>;
 
 export const WorkspaceQuotaSchema = z.object({
   workspace_id: z.string(),
+  workspace_status: z.enum(['active', 'suspended']).optional().default('active'),
   storage_used_bytes: z.number(),
   storage_limit_bytes: z.number(),
   documents_count: z.number().int(),
@@ -366,3 +394,169 @@ export const DLQReprocessResultSchema = z.object({
   reprocessed_count: z.number().int(),
 });
 export type DLQReprocessResult = z.infer<typeof DLQReprocessResultSchema>;
+
+// --- Painel Administrativo (OSK-51) ---
+
+export const AdminUserSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  auth_provider: z.string(),
+  platform_role: z.enum(['admin', 'user']),
+  is_active: z.boolean(),
+  workspaces_count: z.number().int().default(0),
+  last_login_at: z.string().nullable().optional(),
+  created_at: z.string(),
+});
+export type AdminUser = z.infer<typeof AdminUserSchema>;
+
+export const AdminUserListSchema = z.object({
+  users: z
+    .array(AdminUserSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  total: z.number().int(),
+});
+export type AdminUserList = z.infer<typeof AdminUserListSchema>;
+
+export const UserWorkspaceMembershipSchema = z.object({
+  workspace_id: z.string(),
+  workspace_name: z.string(),
+  workspace_slug: z.string().optional().default(''),
+  role: z.string(),
+  created_at: z.string().optional().default(''),
+});
+export type UserWorkspaceMembership = z.infer<typeof UserWorkspaceMembershipSchema>;
+
+export const AdminQuotaItemSchema = z.object({
+  workspace_id: z.string(),
+  workspace_name: z.string(),
+  workspace_slug: z.string().optional().default(''),
+  status: z.enum(['active', 'suspended']).optional().default('active'),
+  documents_count: z.number().int(),
+  max_documents: z.number().int(),
+  documents_percent: z.number(),
+  storage_used_bytes: z.number(),
+  storage_limit_bytes: z.number(),
+  health_status: z.enum(['normal', 'warning', 'blocked']),
+});
+export type AdminQuotaItem = z.infer<typeof AdminQuotaItemSchema>;
+
+export const UpdateQuotaResultSchema = z.object({
+  quota: AdminQuotaItemSchema,
+  warning: z.string().nullable().optional(),
+});
+export type UpdateQuotaResult = z.infer<typeof UpdateQuotaResultSchema>;
+
+export const AdminWorkspaceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  slug: z.string(),
+  description: z.string().optional().default(''),
+  status: z.enum(['active', 'suspended']).default('active'),
+  owner_user_id: z.string(),
+  members_count: z.number().int().default(0),
+  documents_count: z.number().int().default(0),
+  max_documents: z.number().int().default(100),
+  created_at: z.string(),
+});
+export type AdminWorkspace = z.infer<typeof AdminWorkspaceSchema>;
+
+export const WorkspaceImpactSchema = z.object({
+  workspace_id: z.string(),
+  workspace_name: z.string(),
+  documents_count: z.number().int(),
+  members_count: z.number().int(),
+  active_api_keys_count: z.number().int(),
+  active_mcp_tokens_count: z.number().int(),
+});
+export type WorkspaceImpact = z.infer<typeof WorkspaceImpactSchema>;
+
+export const AdminConnectionSchema = z.object({
+  id: z.string(),
+  type: z.enum(['api_key', 'mcp_token']),
+  name: z.string(),
+  prefix_masked: z.string(),
+  workspace_id: z.string(),
+  workspace_name: z.string().optional().default(''),
+  scopes: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  read_only: z.boolean().optional().default(false),
+  creator_email: z.string().optional().default(''),
+  created_at: z.string(),
+  last_used_at: z.string().nullable().optional(),
+  expires_at: z.string().nullable().optional(),
+  revoked_at: z.string().nullable().optional(),
+  status: z.enum(['active', 'revoked', 'expired']),
+});
+export type AdminConnection = z.infer<typeof AdminConnectionSchema>;
+
+export const CreateConnectionResultSchema = z.object({
+  connection: AdminConnectionSchema,
+  secret: z.string(),
+});
+export type CreateConnectionResult = z.infer<typeof CreateConnectionResultSchema>;
+
+export const RevokeConnectionResultSchema = z.object({
+  id: z.string(),
+  type: z.string(),
+  status: z.string(),
+  revoked_at: z.string(),
+});
+export type RevokeConnectionResult = z.infer<typeof RevokeConnectionResultSchema>;
+
+export const UsabilityAnalyticsSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  workspace_id: z.string().nullable().optional(),
+  summary: z.object({
+    documents_created: z.number().int(),
+    documents_ingested: z.number().int(),
+    searches: z.number().int(),
+    rest_calls: z.number().int(),
+    mcp_calls: z.number().int(),
+    active_users: z.number().int(),
+  }),
+  series: z.object({
+    documents_daily: z
+      .array(z.object({ date: z.string(), created: z.number().int(), ingested: z.number().int() }))
+      .nullable()
+      .transform((v) => v ?? []),
+    searches_daily: z
+      .array(z.object({ date: z.string(), count: z.number().int() }))
+      .nullable()
+      .transform((v) => v ?? []),
+    integrations_daily: z
+      .array(
+        z.object({
+          date: z.string(),
+          rest_calls: z.number().int(),
+          mcp_calls: z.number().int(),
+        }),
+      )
+      .nullable()
+      .transform((v) => v ?? []),
+    active_users_daily: z
+      .array(z.object({ date: z.string(), active_users: z.number().int() }))
+      .nullable()
+      .transform((v) => v ?? []),
+  }),
+  workspace_ranking: z
+    .array(
+      z.object({
+        workspace_id: z.string(),
+        workspace_name: z.string(),
+        documents_count: z.number().int(),
+        max_documents: z.number().int(),
+        searches_count: z.number().int(),
+        rest_calls: z.number().int(),
+        mcp_calls: z.number().int(),
+      }),
+    )
+    .nullable()
+    .transform((v) => v ?? []),
+});
+export type UsabilityAnalytics = z.infer<typeof UsabilityAnalyticsSchema>;

@@ -94,6 +94,7 @@ describe('Observabilidade e Gerenciamento de DLQ (Backoffice)', () => {
         id: 'u-1',
         email: 'admin@osknow.dev',
         name: 'Admin',
+        platform_role: 'admin',
         email_verified: true,
         is_active: true,
       },
@@ -109,8 +110,19 @@ describe('Observabilidade e Gerenciamento de DLQ (Backoffice)', () => {
       onLoggedOut: vi.fn(),
     });
 
+    const trigger = await vi.waitFor(() => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-user-trigger"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    trigger.click();
+
     const openBtn = await vi.waitFor(() => {
-      const btn = container.querySelector<HTMLButtonElement>('[data-testid="open-ops-modal"]');
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="ctx-menu-observability"]',
+      );
       expect(btn).not.toBeNull();
       return btn as HTMLButtonElement;
     });
@@ -177,6 +189,7 @@ describe('Observabilidade e Gerenciamento de DLQ (Backoffice)', () => {
         id: 'u-2',
         email: 'membro@osknow.dev',
         name: 'Membro',
+        platform_role: 'user',
         email_verified: true,
         is_active: true,
       },
@@ -186,16 +199,26 @@ describe('Observabilidade e Gerenciamento de DLQ (Backoffice)', () => {
         slug: 'equipe',
         is_personal: false,
         owner_user_id: 'u-admin',
-        role: 'Membro',
+        role: 'Administrador',
       },
       initialTheme: 'light',
       onLoggedOut: vi.fn(),
     });
 
+    const trigger = await vi.waitFor(() => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-user-trigger"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    trigger.click();
+
     await vi.waitFor(() => {
-      expect(container.querySelector('[data-testid="open-credentials-modal"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="ctx-menu-integrations"]')).not.toBeNull();
     });
 
+    expect(container.querySelector('[data-testid="ctx-menu-observability"]')).toBeNull();
     expect(container.querySelector('[data-testid="open-ops-modal"]')).toBeNull();
   });
 });

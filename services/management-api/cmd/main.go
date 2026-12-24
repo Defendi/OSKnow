@@ -12,6 +12,7 @@ import (
 	"github.com/osknow/osknow/services/management-api/internal/application"
 	"github.com/osknow/osknow/services/management-api/internal/infrastructure"
 	"github.com/osknow/osknow/services/management-api/internal/presentation"
+	"github.com/osknow/osknow/services/shared/audit"
 	"github.com/osknow/osknow/services/shared/config"
 	"github.com/osknow/osknow/services/shared/health"
 	"github.com/osknow/osknow/services/shared/httpx"
@@ -32,7 +33,19 @@ func main() {
 
 	logger := httpx.NewLogger(cfg.ServiceName, cfg.LogLevel)
 
+	var auditPub audit.Publisher = audit.NoopPublisher{}
+	if rabbitURL := strings.TrimSpace(os.Getenv("RABBITMQ_URL")); rabbitURL != "" {
+		pub, pubErr := audit.NewAsyncRabbitPublisher(rabbitURL, audit.DefaultQueueName, logger)
+		if pubErr != nil {
+			logger.Warn("audit_publisher_disabled", "error", pubErr)
+		} else {
+			defer func() { _ = pub.Close() }()
+			auditPub = pub
+		}
+	}
+
 	var adminChecker presentation.AdminChecker
+	var adminService *application.AdminService
 	if dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL")); dbURL != "" {
 		poolCtx, poolCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		pool, poolErr := pgxpool.New(poolCtx, dbURL)
@@ -43,6 +56,8 @@ func main() {
 		}
 		defer pool.Close()
 		adminChecker = infrastructure.NewPostgresAdminChecker(pool)
+		adminRepo := infrastructure.NewPostgresAdminRepository(pool)
+		adminService = application.NewAdminService(adminRepo, auditPub)
 	}
 
 	rabbitClient := infrastructure.NewRabbitMQClient(
@@ -73,6 +88,7 @@ func main() {
 
 	router := presentation.NewRouter(map[string]health.DependencyCheck{}, aggregator, presentation.OpsRouterConfig{
 		OpsService:   opsService,
+		AdminService: adminService,
 		AdminChecker: adminChecker,
 	})
 

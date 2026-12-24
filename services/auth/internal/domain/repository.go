@@ -16,6 +16,17 @@ type AuthRepository interface {
 	GetSessionByTokenHash(ctx context.Context, tokenHash string, now time.Time) (*SessionInfo, error)
 	RevokeSessionByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
 	FindOrCreateUserByOAuth(ctx context.Context, params OAuthIdentityParams) (*User, *Workspace, error)
+	UpsertLLDAPUser(ctx context.Context, params LLDAPIdentityParams) (*User, *Workspace, error)
+	UpdateLastLoginAt(ctx context.Context, userID string, loggedInAt time.Time) error
+	GetUserByID(ctx context.Context, userID string) (*User, error)
+	UpdateUserProfile(ctx context.Context, params UpdateUserProfileParams) (*User, error)
+	UpdateUserAvatar(ctx context.Context, userID, avatarURL string) error
+	UpdateUserPassword(ctx context.Context, userID, passwordHash string) error
+}
+
+// LLDAPProvider abstrai a autenticação via diretório LLDAP (LDAP v3) para permitir mocks herméticos e integração real.
+type LLDAPProvider interface {
+	Authenticate(ctx context.Context, username, password string) (*LLDAPUserInfo, error)
 }
 
 // OAuthProvider abstrai o fluxo OAuth 2.0 / OIDC para permitir mocks herméticos e integração real.

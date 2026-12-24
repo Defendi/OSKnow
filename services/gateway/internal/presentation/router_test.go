@@ -941,7 +941,7 @@ func TestGateway_RoutesOpsToManagementAPIWithHumanSession(t *testing.T) {
 		if r.URL.Path == "/auth/me" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(domain.SessionInfo{
-				User:      domain.SessionUser{ID: "admin-uuid-1", Email: "admin@osknow.dev"},
+				User:      domain.SessionUser{ID: "admin-uuid-1", Email: "admin@osknow.dev", PlatformRole: "admin"},
 				Workspace: &domain.SessionWorkspace{ID: "ws-1", Name: "WS"},
 				ExpiresAt: time.Now().Add(time.Hour),
 			})
@@ -983,5 +983,306 @@ func TestGateway_RoutesOpsToManagementAPIWithHumanSession(t *testing.T) {
 	}
 	if gotUserID != "admin-uuid-1" {
 		t.Fatalf("esperava X-User-ID=admin-uuid-1 encaminhado para management-api, obtido %q", gotUserID)
+	}
+}
+
+func TestGateway_LLDAPRoutesAndPlatformRoleHeaderAntiSpoofing(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/providers":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"google":true,"lldap":true,"local":true}`))
+		case "/auth/lldap/login":
+			http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "lldap-tok", HttpOnly: true})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"user":{"id":"u-lldap","platform_role":"admin"}}`))
+		case "/auth/me":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+				User:      domain.SessionUser{ID: "u-common", Email: "cliente@gotryx.local", AuthProvider: "lldap", PlatformRole: "user"},
+				Workspace: &domain.SessionWorkspace{ID: "ws-1", Name: "WS"},
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer authSrv.Close()
+
+	var gotPlatformRole, gotIsAdmin string
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPlatformRole = r.Header.Get(HeaderPlatformRole)
+		gotIsAdmin = r.Header.Get(HeaderUserIsAdmin)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer coreSrv.Close()
+
+	limiter := infrastructure.NewTokenBucketLimiter(infrastructure.RateLimitConfig{
+		WorkspaceRPM:    60,
+		WorkspaceBurst:  5,
+		CredentialRPM:   60,
+		CredentialBurst: 2,
+	})
+
+	router, err := NewRouter(RouterConfig{
+		HealthChecks:     map[string]health.DependencyCheck{"postgres": func(ctx context.Context) error { return nil }},
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+		RateLimiter:      limiter,
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// 1. GET /auth/providers
+	provReq := httptest.NewRequest(http.MethodGet, "/auth/providers", nil)
+	provRec := httptest.NewRecorder()
+	router.ServeHTTP(provRec, provReq)
+	if provRec.Code != http.StatusOK || !strings.Contains(provRec.Body.String(), `"lldap":true`) {
+		t.Fatalf("GET /auth/providers falhou: code=%d body=%s", provRec.Code, provRec.Body.String())
+	}
+
+	// 2. POST /auth/lldap/login com rate limiting (2 passam, 3a retorna 429)
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/auth/lldap/login", strings.NewReader(`{"username":"admin.gotryx","password":"x"}`))
+		req.RemoteAddr = "10.0.0.10:12345"
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tentativa %d em /auth/lldap/login deveria passar, obteve %d", i+1, rec.Code)
+		}
+	}
+	reqBlocked := httptest.NewRequest(http.MethodPost, "/auth/lldap/login", strings.NewReader(`{"username":"admin.gotryx","password":"x"}`))
+	reqBlocked.RemoteAddr = "10.0.0.10:12345"
+	recBlocked := httptest.NewRecorder()
+	router.ServeHTTP(recBlocked, reqBlocked)
+	if recBlocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("esperava 429 no rate limit de /auth/lldap/login, obteve %d", recBlocked.Code)
+	}
+
+	// 3. Anti-spoofing: cliente comum tentando forjar X-Platform-Role=admin e X-User-Is-Admin=true
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces", nil)
+	apiReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess-user"})
+	apiReq.Header.Set(HeaderPlatformRole, "admin")
+	apiReq.Header.Set(HeaderUserIsAdmin, "true")
+	apiRec := httptest.NewRecorder()
+	router.ServeHTTP(apiRec, apiReq)
+	if apiRec.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK, obteve %d", apiRec.Code)
+	}
+	if gotPlatformRole != "user" || gotIsAdmin != "false" {
+		t.Fatalf("anti-spoofing falhou: X-Platform-Role=%q X-User-Is-Admin=%q", gotPlatformRole, gotIsAdmin)
+	}
+}
+
+type captureAuditPublisher struct {
+	mu     sync.Mutex
+	events []audit.AuditEvent
+}
+
+func (c *captureAuditPublisher) Publish(ev audit.AuditEvent) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, ev)
+}
+
+func (c *captureAuditPublisher) Ping(context.Context) error { return nil }
+func (c *captureAuditPublisher) Close() error               { return nil }
+
+func TestGateway_RequirePlatformAdmin_BlocksCommonUserAndAPIKeyAndAllowsAdmin(t *testing.T) {
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/me" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		cookie, err := r.Cookie(SessionCookieName)
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if cookie.Value == "sess-admin" {
+			_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+				User:      domain.SessionUser{ID: "admin-1", Email: "admin@gotryx.local", AuthProvider: "lldap", PlatformRole: "admin"},
+				Workspace: &domain.SessionWorkspace{ID: "ws-admin", Name: "Admin WS", Role: "Administrador"},
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(domain.SessionInfo{
+			User:      domain.SessionUser{ID: "user-1", Email: "cliente@gotryx.local", AuthProvider: "lldap", PlatformRole: "user"},
+			Workspace: &domain.SessionWorkspace{ID: "ws-user", Name: "User WS", Role: "Administrador"},
+			ExpiresAt: time.Now().Add(time.Hour),
+		})
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.NotFoundHandler())
+	defer coreSrv.Close()
+
+	var mgmtHits int
+	var lastRole, lastIsAdmin string
+	mgmtSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mgmtHits++
+		lastRole = r.Header.Get(HeaderPlatformRole)
+		lastIsAdmin = r.Header.Get(HeaderUserIsAdmin)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mgmtSrv.Close()
+
+	auditCap := &captureAuditPublisher{}
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		ManagementAPIURL: mgmtSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+		AuditPublisher:   auditCap,
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	protectedPaths := []string{
+		"/api/v1/admin/users",
+		"/api/v1/admin/quotas",
+		"/api/v1/ops/overview",
+		"/api/v1/observability/overview",
+		"/api/v1/services/health",
+	}
+
+	// 1. Sem sessão -> 401
+	for _, path := range protectedPaths {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("sem sessão em %s: esperava 401, obteve %d", path, rec.Code)
+		}
+	}
+
+	// 2. API Key sem sessão -> 403 + auditoria negado
+	for _, path := range protectedPaths {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(HeaderAPIKey, "osk_live_fakekey1234567890")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("API key em %s: esperava 403, obteve %d", path, rec.Code)
+		}
+	}
+
+	// 3. Usuário comum (mesmo com spoofing de X-Platform-Role: admin) -> 403 + auditoria negado
+	for _, path := range protectedPaths {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess-user"})
+		req.Header.Set(HeaderPlatformRole, "admin")
+		req.Header.Set(HeaderUserIsAdmin, "true")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("usuário comum em %s: esperava 403, obteve %d", path, rec.Code)
+		}
+	}
+	if mgmtHits != 0 {
+		t.Fatalf("management-api não deveria ter sido chamada por não-admin, hits=%d", mgmtHits)
+	}
+
+	deniedCount := 0
+	for _, ev := range auditCap.events {
+		if ev.Outcome == audit.OutcomeDenied && ev.ResourceType == "admin_rbac" {
+			deniedCount++
+		}
+	}
+	if deniedCount < len(protectedPaths)*2 {
+		t.Fatalf("esperava ao menos %d eventos de auditoria negados, obteve %d", len(protectedPaths)*2, deniedCount)
+	}
+
+	// 4. Administrador global -> 200 OK roteado para management-api
+	for _, path := range protectedPaths {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess-admin"})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("admin em %s: esperava 200, obteve %d (%s)", path, rec.Code, rec.Body.String())
+		}
+	}
+	if mgmtHits != len(protectedPaths) {
+		t.Fatalf("esperava %d chamadas na management-api, obteve %d", len(protectedPaths), mgmtHits)
+	}
+	if lastRole != "admin" || lastIsAdmin != "true" {
+		t.Fatalf("esperava headers X-Platform-Role=admin e X-User-Is-Admin=true, obteve %q / %q", lastRole, lastIsAdmin)
+	}
+}
+
+func TestGateway_MeProfileRoutes_RequiresHumanSessionAndProxiesToAuth(t *testing.T) {
+	var authHits int
+	var lastUserID string
+	var lastPath string
+
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/me" {
+			cookie, err := r.Cookie(SessionCookieName)
+			if err != nil || cookie.Value != "sess-user" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"user":{"id":"u-100","email":"u@osknow.local","name":"User","platform_role":"user"},"workspace":{"id":"ws-1","name":"Pessoal","slug":"pessoal","role":"Administrador"}}`))
+			return
+		}
+		authHits++
+		lastUserID = r.Header.Get(HeaderUserID)
+		lastPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer authSrv.Close()
+
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("core não deveria ser chamado para %s", r.URL.Path)
+	}))
+	defer coreSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// Sem sessão -> 401
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	recUnauth := httptest.NewRecorder()
+	router.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("esperava 401 sem sessão, obteve %d", recUnauth.Code)
+	}
+
+	// Apenas API Key -> 401 (exige sessão humana)
+	reqKey := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	reqKey.Header.Set(HeaderAPIKey, "osk_key_123")
+	recKey := httptest.NewRecorder()
+	router.ServeHTTP(recKey, reqKey)
+	if recKey.Code != http.StatusUnauthorized {
+		t.Fatalf("esperava 401 para API Key em /api/v1/me, obteve %d", recKey.Code)
+	}
+
+	// Com sessão humana válida -> 200 roteado ao auth com X-User-ID injetado
+	reqOK := httptest.NewRequest(http.MethodPatch, "/api/v1/me", strings.NewReader(`{"name":"Novo"}`))
+	reqOK.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess-user"})
+	reqOK.Header.Set(HeaderUserID, "spoofed-id")
+	recOK := httptest.NewRecorder()
+	router.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("esperava 200 com sessão válida, obteve %d: %s", recOK.Code, recOK.Body.String())
+	}
+	if authHits != 1 || lastUserID != "u-100" || lastPath != "/api/v1/me" {
+		t.Fatalf("proxy /api/v1/me inesperado: hits=%d userID=%q path=%q", authHits, lastUserID, lastPath)
 	}
 }

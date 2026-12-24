@@ -15,6 +15,7 @@ type memQuotaRepo struct {
 	limitBytes int64
 	docsCount  int64
 	docsLimit  int64
+	status     string
 }
 
 func (m *memQuotaRepo) GetQuotaUsage(_ context.Context, workspaceID string, defaultStorage, defaultDocs int64) (*domain.WorkspaceQuota, error) {
@@ -26,8 +27,13 @@ func (m *memQuotaRepo) GetQuotaUsage(_ context.Context, workspaceID string, defa
 	if dl <= 0 {
 		dl = defaultDocs
 	}
+	st := m.status
+	if st == "" {
+		st = "active"
+	}
 	return &domain.WorkspaceQuota{
 		WorkspaceID:       workspaceID,
+		WorkspaceStatus:   st,
 		StorageUsedBytes:  m.usedBytes,
 		StorageLimitBytes: sb,
 		DocumentsCount:    m.docsCount,
@@ -100,5 +106,22 @@ func TestQuotaService_Alert80Block100AndBatch95(t *testing.T) {
 	q100, _ := qSvc.GetQuota(context.Background(), testUserMemberID, testWorkspaceID)
 	if !q100.Blocked100 {
 		t.Fatalf("esperava blocked_100=true em 100%%")
+	}
+}
+
+func TestQuotaService_SuspendedWorkspaceBlocksWrites(t *testing.T) {
+	wsRepo := newMemRepo()
+	qRepo := &memQuotaRepo{
+		usedBytes:  100,
+		limitBytes: 10000,
+		docsCount:  1,
+		docsLimit:  100,
+		status:     "suspended",
+	}
+	qSvc := NewQuotaService(wsRepo, qRepo, 10000, 100)
+
+	err := qSvc.CheckWriteQuota(context.Background(), testWorkspaceID, 1, 10)
+	if !errors.Is(err, domain.ErrWorkspaceSuspended) {
+		t.Fatalf("esperava ErrWorkspaceSuspended para workspace suspenso, obteve %v", err)
 	}
 }

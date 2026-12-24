@@ -8,8 +8,16 @@ type User struct {
 	Email               string     `json:"email"`
 	Name                string     `json:"name"`
 	PasswordHash        string     `json:"-"`
+	AuthProvider        string     `json:"auth_provider"`
+	ExternalID          string     `json:"external_id,omitempty"`
+	PlatformRole        string     `json:"platform_role"`
 	EmailVerified       bool       `json:"email_verified"`
 	IsActive            bool       `json:"is_active"`
+	AvatarURL           string     `json:"avatar_url"`
+	ContactEmail        string     `json:"contact_email"`
+	JobTitle            string     `json:"job_title"`
+	Bio                 string     `json:"bio"`
+	LastLoginAt         *time.Time `json:"last_login_at,omitempty"`
 	FailedLoginAttempts int        `json:"-"`
 	LastFailedLoginAt   *time.Time `json:"-"`
 	LockedUntil         *time.Time `json:"-"`
@@ -93,4 +101,58 @@ type OAuthIdentityParams struct {
 	EmailVerified  bool
 	WorkspaceName  string
 	WorkspaceSlug  string
+}
+
+// LLDAPUserInfo representa a identidade autenticada e seus grupos retornados pelo diretório LLDAP.
+type LLDAPUserInfo struct {
+	UID         string
+	DN          string
+	Email       string
+	DisplayName string
+	Groups      []string
+	IsAdmin     bool
+}
+
+// LLDAPIdentityParams agrupa os dados para provisionamento JIT ou atualização de conta via LLDAP.
+type LLDAPIdentityParams struct {
+	ExternalID    string
+	Email         string
+	Name          string
+	PlatformRole  string
+	WorkspaceName string
+	WorkspaceSlug string
+}
+
+// AuthProvidersStatus informa quais provedores de autenticação estão habilitados na instância.
+type AuthProvidersStatus struct {
+	Google bool `json:"google"`
+	LLDAP  bool `json:"lldap"`
+	Local  bool `json:"local"`
+}
+
+// UserProfile representa o perfil completo do usuário autenticado retornado por /api/v1/me.
+type UserProfile struct {
+	ID                string     `json:"id"`
+	Email             string     `json:"email"`
+	Name              string     `json:"name"`
+	AuthProvider      string     `json:"auth_provider"`
+	PlatformRole      string     `json:"platform_role"`
+	AvatarURL         string     `json:"avatar_url"`
+	ContactEmail      string     `json:"contact_email"`
+	JobTitle          string     `json:"job_title"`
+	Bio               string     `json:"bio"`
+	CanChangePassword bool       `json:"can_change_password"`
+	LastLoginAt       *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+// UpdateUserProfileParams agrupa os campos editáveis do perfil pessoal do usuário.
+type UpdateUserProfileParams struct {
+	UserID       string
+	Name         string
+	AvatarURL    *string
+	ContactEmail string
+	JobTitle     string
+	Bio          string
 }

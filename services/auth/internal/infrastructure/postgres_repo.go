@@ -38,17 +38,26 @@ func (r *PostgresAuthRepository) CreateUserWithPersonalWorkspace(
 
 	var user domain.User
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (email, name, password_hash, email_verified, is_active)
-		VALUES ($1, $2, $3, $4, true)
-		RETURNING id::text, email, name, COALESCE(password_hash, ''), email_verified, is_active,
+		INSERT INTO users (email, name, password_hash, auth_provider, platform_role, email_verified, is_active)
+		VALUES ($1, $2, $3, 'local', 'user', $4, true)
+		RETURNING id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+		          platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
 		          failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
 	`, params.Email, params.Name, params.PasswordHash, params.EmailVerified).Scan(
 		&user.ID,
 		&user.Email,
 		&user.Name,
 		&user.PasswordHash,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
 		&user.EmailVerified,
 		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
 		&user.FailedLoginAttempts,
 		&user.LastFailedLoginAt,
 		&user.LockedUntil,
@@ -163,7 +172,8 @@ func createPersonalWorkspaceTx(
 func (r *PostgresAuthRepository) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	var user domain.User
 	err := r.pool.QueryRow(ctx, `
-		SELECT id::text, email, name, COALESCE(password_hash, ''), email_verified, is_active,
+		SELECT id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+		       platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
 		       failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
 		FROM users
 		WHERE LOWER(email) = LOWER($1)
@@ -173,8 +183,16 @@ func (r *PostgresAuthRepository) GetUserByEmail(ctx context.Context, email strin
 		&user.Email,
 		&user.Name,
 		&user.PasswordHash,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
 		&user.EmailVerified,
 		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
 		&user.FailedLoginAttempts,
 		&user.LastFailedLoginAt,
 		&user.LockedUntil,
@@ -272,7 +290,9 @@ func (r *PostgresAuthRepository) GetSessionByTokenHash(
 	)
 
 	err := r.pool.QueryRow(ctx, `
-		SELECT u.id::text, u.email, u.name, u.email_verified, u.is_active, u.created_at, u.updated_at,
+		SELECT u.id::text, u.email, u.name, u.auth_provider, COALESCE(u.external_id, ''), u.platform_role,
+		       u.email_verified, u.is_active, u.avatar_url, u.contact_email, u.job_title, u.bio, u.last_login_at,
+		       u.created_at, u.updated_at,
 		       s.expires_at,
 		       w.id::text, w.name, w.slug, w.is_personal, w.owner_user_id::text, wm.role, w.created_at
 		FROM sessions s
@@ -288,8 +308,16 @@ func (r *PostgresAuthRepository) GetSessionByTokenHash(
 		&user.ID,
 		&user.Email,
 		&user.Name,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
 		&user.EmailVerified,
 		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
 		&user.CreatedAt,
 		&user.UpdatedAt,
 		&expiresAt,
@@ -359,7 +387,8 @@ func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 
 	var user domain.User
 	err = tx.QueryRow(ctx, `
-		SELECT u.id::text, u.email, u.name, COALESCE(u.password_hash, ''), u.email_verified, u.is_active,
+		SELECT u.id::text, u.email, u.name, COALESCE(u.password_hash, ''), u.auth_provider, COALESCE(u.external_id, ''),
+		       u.platform_role, u.email_verified, u.is_active, u.avatar_url, u.contact_email, u.job_title, u.bio, u.last_login_at,
 		       u.failed_login_attempts, u.last_failed_login_at, u.locked_until, u.created_at, u.updated_at
 		FROM oauth_identities oi
 		JOIN users u ON u.id = oi.user_id
@@ -370,8 +399,16 @@ func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 		&user.Email,
 		&user.Name,
 		&user.PasswordHash,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
 		&user.EmailVerified,
 		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
 		&user.FailedLoginAttempts,
 		&user.LastFailedLoginAt,
 		&user.LockedUntil,
@@ -381,7 +418,7 @@ func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 
 	if err == nil {
 		if !user.IsActive {
-			return nil, nil, domain.ErrInvalidCredentials
+			return nil, nil, domain.ErrAccountInactive
 		}
 		_, err = tx.Exec(ctx, `
 			UPDATE oauth_identities
@@ -407,7 +444,8 @@ func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 
 	// Identidade OAuth ainda não existe: tenta localizar usuário existente pelo mesmo e-mail.
 	err = tx.QueryRow(ctx, `
-		SELECT id::text, email, name, COALESCE(password_hash, ''), email_verified, is_active,
+		SELECT id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+		       platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
 		       failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
 		FROM users
 		WHERE LOWER(email) = LOWER($1)
@@ -417,8 +455,16 @@ func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 		&user.Email,
 		&user.Name,
 		&user.PasswordHash,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
 		&user.EmailVerified,
 		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
 		&user.FailedLoginAttempts,
 		&user.LastFailedLoginAt,
 		&user.LockedUntil,
@@ -429,17 +475,26 @@ func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 	var ws *domain.Workspace
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx, `
-			INSERT INTO users (email, name, password_hash, email_verified, is_active)
-			VALUES ($1, $2, NULL, $3, true)
-			RETURNING id::text, email, name, COALESCE(password_hash, ''), email_verified, is_active,
+			INSERT INTO users (email, name, password_hash, auth_provider, external_id, platform_role, email_verified, is_active)
+			VALUES ($1, $2, NULL, 'google', $3, 'user', $4, true)
+			RETURNING id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+			          platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
 			          failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
-		`, params.Email, params.Name, params.EmailVerified).Scan(
+		`, params.Email, params.Name, params.ProviderUserID, params.EmailVerified).Scan(
 			&user.ID,
 			&user.Email,
 			&user.Name,
 			&user.PasswordHash,
+			&user.AuthProvider,
+			&user.ExternalID,
+			&user.PlatformRole,
 			&user.EmailVerified,
 			&user.IsActive,
+			&user.AvatarURL,
+			&user.ContactEmail,
+			&user.JobTitle,
+			&user.Bio,
+			&user.LastLoginAt,
 			&user.FailedLoginAttempts,
 			&user.LastFailedLoginAt,
 			&user.LockedUntil,
@@ -458,7 +513,7 @@ func (r *PostgresAuthRepository) FindOrCreateUserByOAuth(
 		return nil, nil, fmt.Errorf("falha ao consultar usuário por e-mail no OAuth: %w", err)
 	} else {
 		if !user.IsActive {
-			return nil, nil, domain.ErrInvalidCredentials
+			return nil, nil, domain.ErrAccountInactive
 		}
 		if params.EmailVerified && !user.EmailVerified {
 			_, err = tx.Exec(ctx, `
@@ -519,4 +574,306 @@ func ensurePersonalWorkspaceTx(
 		return nil, fmt.Errorf("falha ao consultar workspace pessoal em transação: %w", err)
 	}
 	return createPersonalWorkspaceTx(ctx, tx, userID, workspaceName, workspaceSlug)
+}
+
+// UpsertLLDAPUser executa provisionamento JIT ou sincronização de platform_role e vínculo LLDAP em transação única.
+func (r *PostgresAuthRepository) UpsertLLDAPUser(
+	ctx context.Context,
+	params domain.LLDAPIdentityParams,
+) (*domain.User, *domain.Workspace, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("falha ao iniciar transação LLDAP: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	var user domain.User
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+		       platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
+		       failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
+		FROM users
+		WHERE (auth_provider = 'lldap' AND external_id = $1)
+		   OR LOWER(email) = LOWER($2)
+		ORDER BY CASE WHEN auth_provider = 'lldap' AND external_id = $1 THEN 0 ELSE 1 END
+		LIMIT 1
+	`, params.ExternalID, params.Email).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Name,
+		&user.PasswordHash,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
+		&user.EmailVerified,
+		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
+		&user.FailedLoginAttempts,
+		&user.LastFailedLoginAt,
+		&user.LockedUntil,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+
+	var ws *domain.Workspace
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO users (email, name, password_hash, auth_provider, external_id, platform_role, email_verified, is_active, last_login_at)
+			VALUES ($1, $2, NULL, 'lldap', $3, $4, true, true, now())
+			RETURNING id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+			          platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
+			          failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
+		`, params.Email, params.Name, params.ExternalID, params.PlatformRole).Scan(
+			&user.ID,
+			&user.Email,
+			&user.Name,
+			&user.PasswordHash,
+			&user.AuthProvider,
+			&user.ExternalID,
+			&user.PlatformRole,
+			&user.EmailVerified,
+			&user.IsActive,
+			&user.AvatarURL,
+			&user.ContactEmail,
+			&user.JobTitle,
+			&user.Bio,
+			&user.LastLoginAt,
+			&user.FailedLoginAttempts,
+			&user.LastFailedLoginAt,
+			&user.LockedUntil,
+			&user.CreatedAt,
+			&user.UpdatedAt,
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("falha ao criar usuário via LLDAP: %w", err)
+		}
+
+		ws, err = createPersonalWorkspaceTx(ctx, tx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else if err != nil {
+		return nil, nil, fmt.Errorf("falha ao consultar usuário para LLDAP: %w", err)
+	} else {
+		if !user.IsActive {
+			return nil, nil, domain.ErrAccountInactive
+		}
+
+		err = tx.QueryRow(ctx, `
+			UPDATE users
+			SET auth_provider = 'lldap',
+			    external_id = $2,
+			    platform_role = $3,
+			    email_verified = true,
+			    name = CASE WHEN char_length(trim(name)) = 0 THEN $4 ELSE name END,
+			    last_login_at = now(),
+			    updated_at = now()
+			WHERE id = $1::uuid
+			RETURNING id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+			          platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
+			          failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
+		`, user.ID, params.ExternalID, params.PlatformRole, params.Name).Scan(
+			&user.ID,
+			&user.Email,
+			&user.Name,
+			&user.PasswordHash,
+			&user.AuthProvider,
+			&user.ExternalID,
+			&user.PlatformRole,
+			&user.EmailVerified,
+			&user.IsActive,
+			&user.AvatarURL,
+			&user.ContactEmail,
+			&user.JobTitle,
+			&user.Bio,
+			&user.LastLoginAt,
+			&user.FailedLoginAttempts,
+			&user.LastFailedLoginAt,
+			&user.LockedUntil,
+			&user.CreatedAt,
+			&user.UpdatedAt,
+		)
+		if err != nil {
+			return nil, nil, fmt.Errorf("falha ao sincronizar usuário LLDAP: %w", err)
+		}
+
+		ws, err = ensureAnyOrPersonalWorkspaceTx(ctx, tx, user.ID, params.WorkspaceName, params.WorkspaceSlug)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, fmt.Errorf("falha ao confirmar transação LLDAP: %w", err)
+	}
+	return &user, ws, nil
+}
+
+func ensureAnyOrPersonalWorkspaceTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, workspaceName, workspaceSlug string,
+) (*domain.Workspace, error) {
+	var existing domain.Workspace
+	err := tx.QueryRow(ctx, `
+		SELECT w.id::text, w.name, w.slug, w.is_personal, w.owner_user_id::text, wm.role, w.created_at
+		FROM workspaces w
+		JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = $1::uuid
+		ORDER BY w.is_personal DESC, w.created_at ASC
+		LIMIT 1
+	`, userID).Scan(
+		&existing.ID,
+		&existing.Name,
+		&existing.Slug,
+		&existing.IsPersonal,
+		&existing.OwnerUserID,
+		&existing.Role,
+		&existing.CreatedAt,
+	)
+	if err == nil {
+		return &existing, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("falha ao consultar workspaces do usuário: %w", err)
+	}
+	return createPersonalWorkspaceTx(ctx, tx, userID, workspaceName, workspaceSlug)
+}
+
+// UpdateLastLoginAt registra o instante do último login bem-sucedido do usuário.
+func (r *PostgresAuthRepository) UpdateLastLoginAt(ctx context.Context, userID string, loggedInAt time.Time) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users
+		SET last_login_at = $2,
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, userID, loggedInAt)
+	if err != nil {
+		return fmt.Errorf("falha ao atualizar last_login_at: %w", err)
+	}
+	return nil
+}
+
+// GetUserByID busca um usuário ativo ou inativo pelo identificador UUID.
+func (r *PostgresAuthRepository) GetUserByID(ctx context.Context, userID string) (*domain.User, error) {
+	var user domain.User
+	err := r.pool.QueryRow(ctx, `
+		SELECT id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+		       platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
+		       failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
+		FROM users
+		WHERE id = $1::uuid
+		LIMIT 1
+	`, userID).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Name,
+		&user.PasswordHash,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
+		&user.EmailVerified,
+		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
+		&user.FailedLoginAttempts,
+		&user.LastFailedLoginAt,
+		&user.LockedUntil,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("falha ao consultar usuário por ID: %w", err)
+	}
+	return &user, nil
+}
+
+// UpdateUserProfile atualiza os campos de perfil pessoal do usuário autenticado.
+func (r *PostgresAuthRepository) UpdateUserProfile(ctx context.Context, params domain.UpdateUserProfileParams) (*domain.User, error) {
+	var user domain.User
+	err := r.pool.QueryRow(ctx, `
+		UPDATE users
+		SET name = $2,
+		    avatar_url = COALESCE($3, avatar_url),
+		    contact_email = $4,
+		    job_title = $5,
+		    bio = $6,
+		    updated_at = now()
+		WHERE id = $1::uuid
+		RETURNING id::text, email, name, COALESCE(password_hash, ''), auth_provider, COALESCE(external_id, ''),
+		          platform_role, email_verified, is_active, avatar_url, contact_email, job_title, bio, last_login_at,
+		          failed_login_attempts, last_failed_login_at, locked_until, created_at, updated_at
+	`, params.UserID, params.Name, params.AvatarURL, params.ContactEmail, params.JobTitle, params.Bio).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Name,
+		&user.PasswordHash,
+		&user.AuthProvider,
+		&user.ExternalID,
+		&user.PlatformRole,
+		&user.EmailVerified,
+		&user.IsActive,
+		&user.AvatarURL,
+		&user.ContactEmail,
+		&user.JobTitle,
+		&user.Bio,
+		&user.LastLoginAt,
+		&user.FailedLoginAttempts,
+		&user.LastFailedLoginAt,
+		&user.LockedUntil,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrUserNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("falha ao atualizar perfil do usuário: %w", err)
+	}
+	return &user, nil
+}
+
+// UpdateUserAvatar atualiza exclusivamente o avatar_url do usuário.
+func (r *PostgresAuthRepository) UpdateUserAvatar(ctx context.Context, userID, avatarURL string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE users
+		SET avatar_url = $2,
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, userID, avatarURL)
+	if err != nil {
+		return fmt.Errorf("falha ao atualizar avatar do usuário: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrUserNotFound
+	}
+	return nil
+}
+
+// UpdateUserPassword atualiza o hash Argon2id da senha de um usuário local.
+func (r *PostgresAuthRepository) UpdateUserPassword(ctx context.Context, userID, passwordHash string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE users
+		SET password_hash = $2,
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, userID, passwordHash)
+	if err != nil {
+		return fmt.Errorf("falha ao atualizar senha do usuário: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrUserNotFound
+	}
+	return nil
 }

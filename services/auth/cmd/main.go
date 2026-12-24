@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,34 @@ func main() {
 	})
 	authService := application.NewAuthService(repo, hasher, tokens).WithOAuth(googleProvider, cfg.Require("SESSION_SECRET"))
 
+	lldapURL := strings.TrimSpace(os.Getenv("LLDAP_URL"))
+	lldapEnabledEnv := strings.TrimSpace(os.Getenv("LLDAP_ENABLED"))
+	lldapEnabled := strings.EqualFold(lldapEnabledEnv, "true") || (lldapEnabledEnv == "" && lldapURL != "")
+	if lldapEnabled {
+		timeoutSec := 5
+		if rawTimeout := strings.TrimSpace(os.Getenv("LLDAP_TIMEOUT_SECONDS")); rawTimeout != "" {
+			if parsed, parseErr := strconv.Atoi(rawTimeout); parseErr == nil && parsed > 0 {
+				timeoutSec = parsed
+			}
+		}
+		lldapProvider, lldapErr := infrastructure.NewLLDAPProvider(infrastructure.LLDAPConfig{
+			URL:             lldapURL,
+			BaseDN:          os.Getenv("LLDAP_BASE_DN"),
+			BindDN:          os.Getenv("LLDAP_BIND_DN"),
+			BindPassword:    os.Getenv("LLDAP_BIND_PASSWORD"),
+			UserSearchBase:  os.Getenv("LLDAP_USER_SEARCH_BASE"),
+			GroupSearchBase: os.Getenv("LLDAP_GROUP_SEARCH_BASE"),
+			AdminGroup:      os.Getenv("LLDAP_ADMIN_GROUP"),
+			Timeout:         time.Duration(timeoutSec) * time.Second,
+		})
+		if lldapErr != nil {
+			logger.Error("lldap_provider_init_failed", "error", lldapErr)
+			os.Exit(1)
+		}
+		authService.WithLLDAP(lldapProvider, true)
+		logger.Info("lldap_provider_enabled", "url", lldapURL, "admin_group", strings.TrimSpace(os.Getenv("LLDAP_ADMIN_GROUP")))
+	}
+
 	var auditPub audit.Publisher = audit.NoopPublisher{}
 	if rabbitURL := strings.TrimSpace(os.Getenv("RABBITMQ_URL")); rabbitURL != "" {
 		pub, pubErr := audit.NewAsyncRabbitPublisher(rabbitURL, audit.DefaultQueueName, logger)
@@ -70,7 +99,10 @@ func main() {
 	}
 
 	cookieSecure := !strings.EqualFold(strings.TrimSpace(os.Getenv("COOKIE_SECURE")), "false")
-	authHandler := presentation.NewAuthHandler(authService, cookieSecure, logger).WithAuditPublisher(auditPub)
+	profileHandler := presentation.NewProfileHandler(authService, logger).WithAuditPublisher(auditPub)
+	authHandler := presentation.NewAuthHandler(authService, cookieSecure, logger).
+		WithAuditPublisher(auditPub).
+		WithProfileHandler(profileHandler)
 
 	credRepo := infrastructure.NewPostgresCredentialsRepository(pool)
 	credService := application.NewCredentialsService(credRepo, tokens)

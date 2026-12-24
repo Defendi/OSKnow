@@ -14,15 +14,39 @@ import {
   type Workspace,
   type WorkspaceQuota,
   canEditResource,
+  isPlatformAdmin,
   isWorkspaceAdmin,
 } from '@/domain/models';
 import { renderSafeMarkdown } from '@/domain/security';
 import { type ApiClient, ApiError } from '@/infrastructure/api-client';
 import {
+  type AdminPanelState,
+  type AdminPanelTab,
+  buildAdminPanelModal,
+  createInitialAdminPanelState,
+} from '@/presentation/admin-panel-modal';
+import {
   type CredentialsModalState,
   buildCredentialsModal,
 } from '@/presentation/credentials-modal';
 import { type OpsModalState, buildOpsModal } from '@/presentation/ops-modal';
+import {
+  type ProfileModalState,
+  buildProfileModal,
+  createInitialProfileModalState,
+  hydrateProfileState,
+} from '@/presentation/profile-modal';
+import { buildUserContextMenu, getUserInitials } from '@/presentation/user-context-menu';
+import {
+  type WikiModalState,
+  buildWikiModal,
+  createInitialWikiModalState,
+} from '@/presentation/wiki-modal';
+import {
+  type WorkspacesModalState,
+  buildWorkspacesModal,
+  createInitialWorkspacesModalState,
+} from '@/presentation/workspaces-modal';
 
 const UI_STATE_KEY = 'osknow_ui_state';
 
@@ -41,9 +65,17 @@ export interface BackofficeViewOptions {
 }
 
 interface BackofficeState {
+  user: User;
   theme: ThemeMode;
   sidebarCollapsed: boolean;
   inspectorCollapsed: boolean;
+  userContextMenuOpen: boolean;
+  profileModalOpen: boolean;
+  profileState: ProfileModalState;
+  workspacesModalOpen: boolean;
+  workspacesState: WorkspacesModalState;
+  wikiModalOpen: boolean;
+  wikiState: WikiModalState;
   workspaces: Workspace[];
   activeWorkspaceId: string;
   quota: WorkspaceQuota | null;
@@ -85,6 +117,8 @@ interface BackofficeState {
   credentialsState: CredentialsModalState;
   opsModalOpen: boolean;
   opsState: OpsModalState;
+  adminPanelModalOpen: boolean;
+  adminPanelState: AdminPanelState;
   modal:
     | { kind: 'workspace' }
     | { kind: 'collection'; editing?: Collection }
@@ -94,13 +128,21 @@ interface BackofficeState {
 }
 
 export function renderBackofficeView(options: BackofficeViewOptions): void {
-  const { container, api, user, onLoggedOut } = options;
+  const { container, api, onLoggedOut } = options;
   const savedCollapse = loadCollapseState();
 
   const state: BackofficeState = {
+    user: { ...options.user },
     theme: options.initialTheme,
     sidebarCollapsed: savedCollapse.sidebarCollapsed,
     inspectorCollapsed: savedCollapse.inspectorCollapsed,
+    userContextMenuOpen: false,
+    profileModalOpen: false,
+    profileState: createInitialProfileModalState(options.user),
+    workspacesModalOpen: false,
+    workspacesState: createInitialWorkspacesModalState(),
+    wikiModalOpen: false,
+    wikiState: createInitialWikiModalState(),
     workspaces: [],
     activeWorkspaceId: options.initialWorkspace?.id ?? '',
     quota: null,
@@ -153,7 +195,81 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       feedback: null,
       loading: false,
     },
+    adminPanelModalOpen: false,
+    adminPanelState: createInitialAdminPanelState(),
     modal: null,
+  };
+
+  const loadAdminTabData = async (tab: AdminPanelTab): Promise<void> => {
+    const st = state.adminPanelState;
+    st.loading = true;
+    st.error = null;
+    render();
+    try {
+      switch (tab) {
+        case 'users': {
+          const res = await api.listAdminUsers({
+            q: st.usersSearch || undefined,
+            provider: st.usersProvider || undefined,
+            role: st.usersRole || undefined,
+            status: st.usersStatus || undefined,
+          });
+          st.users = res.users;
+          st.usersTotal = res.total;
+          break;
+        }
+        case 'quotas': {
+          st.quotas = await api.listAdminQuotas();
+          for (const q of st.quotas) {
+            st.quotaDrafts[q.workspace_id] = String(q.max_documents);
+          }
+          break;
+        }
+        case 'workspaces': {
+          st.workspaces = await api.listAdminWorkspaces({
+            q: st.workspacesSearch || undefined,
+            status: st.workspacesStatus || undefined,
+          });
+          break;
+        }
+        case 'connections': {
+          const [conns, wsList] = await Promise.all([
+            api.listAdminConnections({
+              type: st.connectionsType || undefined,
+              workspace_id: st.connectionsWorkspaceId || undefined,
+              status: st.connectionsStatus || undefined,
+              scope: st.connectionsScope || undefined,
+            }),
+            st.workspaces.length > 0 ? Promise.resolve(st.workspaces) : api.listAdminWorkspaces(),
+          ]);
+          st.connections = conns;
+          st.workspaces = wsList;
+          break;
+        }
+        case 'usability': {
+          const [analytics, wsList] = await Promise.all([
+            api.getAdminUsabilityAnalytics({
+              from: st.usabilityFrom || undefined,
+              to: st.usabilityTo || undefined,
+              workspace_id: st.usabilityWorkspaceId || undefined,
+            }),
+            st.workspaces.length > 0 ? Promise.resolve(st.workspaces) : api.listAdminWorkspaces(),
+          ]);
+          st.usability = analytics;
+          st.workspaces = wsList;
+          break;
+        }
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.isUnauthorized) {
+        onLoggedOut();
+        return;
+      }
+      st.error = err instanceof Error ? err.message : 'Erro ao carregar dados administrativos.';
+    } finally {
+      st.loading = false;
+      render();
+    }
   };
 
   const handleApiError = (err: unknown): void => {
@@ -387,18 +503,47 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       render();
     } else if (
       event.key === 'Escape' &&
-      (state.searchOpen || state.importModalOpen || state.diffModalOpen || state.modal)
+      (state.userContextMenuOpen ||
+        state.profileModalOpen ||
+        state.workspacesModalOpen ||
+        state.wikiModalOpen ||
+        state.searchOpen ||
+        state.importModalOpen ||
+        state.diffModalOpen ||
+        state.credentialsModalOpen ||
+        state.adminPanelModalOpen ||
+        state.opsModalOpen ||
+        state.modal)
     ) {
+      state.userContextMenuOpen = false;
+      state.profileModalOpen = false;
+      state.workspacesModalOpen = false;
+      state.wikiModalOpen = false;
       state.searchOpen = false;
       state.importModalOpen = false;
       state.diffModalOpen = false;
       state.credentialsModalOpen = false;
       state.opsModalOpen = false;
+      state.adminPanelModalOpen = false;
       state.modal = null;
       render();
     }
   };
   window.addEventListener('keydown', onKeyDown);
+
+  const onDocumentClick = (event: MouseEvent): void => {
+    if (!state.userContextMenuOpen) return;
+    const target = event.target as Node | null;
+    if (!target) return;
+    const menuEl = container.querySelector('[data-testid="user-context-menu"]');
+    const triggerEl = container.querySelector('[data-testid="sidebar-user-trigger"]');
+    if (menuEl?.contains(target) || triggerEl?.contains(target)) {
+      return;
+    }
+    state.userContextMenuOpen = false;
+    render();
+  };
+  document.addEventListener('click', onDocumentClick);
 
   const render = (): void => {
     container.replaceChildren();
@@ -450,6 +595,114 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
           },
           onRefresh: loadOpsData,
           onError: handleApiError,
+          onRender: render,
+        }),
+      );
+    }
+    if (state.adminPanelModalOpen) {
+      container.appendChild(
+        buildAdminPanelModal({
+          api,
+          currentUserId: state.user.id,
+          state: state.adminPanelState,
+          onClose: () => {
+            const shouldReloadQuota = state.adminPanelState.quotasModified;
+            state.adminPanelModalOpen = false;
+            state.adminPanelState.quotasModified = false;
+            state.adminPanelState.oneTimeSecret = null;
+            render();
+            if (shouldReloadQuota && state.activeWorkspaceId) {
+              void api
+                .getWorkspaceQuota(state.activeWorkspaceId)
+                .then((q) => {
+                  state.quota = q;
+                  render();
+                })
+                .catch(() => {});
+            }
+          },
+          onOpenOps: () => {
+            state.adminPanelModalOpen = false;
+            state.opsState.feedback = null;
+            state.opsState.dlqInspect = null;
+            state.opsModalOpen = true;
+            void loadOpsData();
+          },
+          onLoadTab: loadAdminTabData,
+          onRender: render,
+        }),
+      );
+    }
+    if (state.profileModalOpen) {
+      container.appendChild(
+        buildProfileModal({
+          api,
+          user: state.user,
+          state: state.profileState,
+          onUserUpdated: (updatedProfile) => {
+            state.user = {
+              ...state.user,
+              name: updatedProfile.name,
+              avatar_url: updatedProfile.avatar_url,
+              contact_email: updatedProfile.contact_email,
+              job_title: updatedProfile.job_title,
+              bio: updatedProfile.bio,
+              auth_provider: updatedProfile.auth_provider ?? state.user.auth_provider,
+              platform_role: updatedProfile.platform_role ?? state.user.platform_role,
+            };
+            render();
+          },
+          onClose: () => {
+            state.profileModalOpen = false;
+            render();
+          },
+          onRender: render,
+        }),
+      );
+    }
+    if (state.workspacesModalOpen) {
+      container.appendChild(
+        buildWorkspacesModal({
+          api,
+          workspaces: state.workspaces,
+          activeWorkspaceId: state.activeWorkspaceId,
+          state: state.workspacesState,
+          onWorkspacesChanged: async (changeOpts) => {
+            state.workspaces = await api.listWorkspaces();
+            if (changeOpts?.selectWorkspaceId) {
+              await loadWorkspaceData(changeOpts.selectWorkspaceId);
+              return;
+            }
+            if (
+              changeOpts?.deletedWorkspaceId &&
+              changeOpts.deletedWorkspaceId === state.activeWorkspaceId
+            ) {
+              const fallback = state.workspaces[0];
+              if (fallback) {
+                await loadWorkspaceData(fallback.id);
+                return;
+              }
+            }
+            render();
+          },
+          onClose: () => {
+            state.workspacesModalOpen = false;
+            state.workspacesState.confirmDeleteWorkspace = null;
+            state.workspacesState.editingWorkspaceId = null;
+            render();
+          },
+          onRender: render,
+        }),
+      );
+    }
+    if (state.wikiModalOpen) {
+      container.appendChild(
+        buildWikiModal({
+          state: state.wikiState,
+          onClose: () => {
+            state.wikiModalOpen = false;
+            render();
+          },
           onRender: render,
         }),
       );
@@ -664,12 +917,119 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     const footer = document.createElement('div');
     footer.className = 'sidebar-footer';
+
+    if (state.userContextMenuOpen) {
+      footer.appendChild(
+        buildUserContextMenu({
+          user: state.user,
+          onEditUser: () => {
+            state.profileState = createInitialProfileModalState(state.user);
+            state.profileModalOpen = true;
+            render();
+            void api
+              .getProfile()
+              .then((profile) => {
+                state.user = {
+                  ...state.user,
+                  name: profile.name,
+                  avatar_url: profile.avatar_url,
+                  contact_email: profile.contact_email,
+                  job_title: profile.job_title,
+                  bio: profile.bio,
+                  auth_provider: profile.auth_provider ?? state.user.auth_provider,
+                  platform_role: profile.platform_role ?? state.user.platform_role,
+                };
+                if (state.profileModalOpen) {
+                  hydrateProfileState(state.profileState, profile);
+                  render();
+                }
+              })
+              .catch(() => {});
+          },
+          onEditWorkspaces: () => {
+            state.workspacesState = createInitialWorkspacesModalState();
+            state.workspacesModalOpen = true;
+            render();
+          },
+          onOpenIntegrations: () => {
+            const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+            state.credentialsState.activeTab = isWorkspaceAdmin(activeWs)
+              ? 'api-keys'
+              : 'mcp-tokens';
+            state.credentialsState.oneTimeSecret = null;
+            state.credentialsModalOpen = true;
+            render();
+            void loadCredentialsData();
+          },
+          onOpenObservability: () => {
+            state.opsState.feedback = null;
+            state.opsState.dlqInspect = null;
+            state.opsModalOpen = true;
+            void loadOpsData();
+          },
+          onOpenAdminPanel: () => {
+            state.adminPanelState.feedback = null;
+            state.adminPanelState.error = null;
+            state.adminPanelModalOpen = true;
+            render();
+            void loadAdminTabData(state.adminPanelState.activeTab);
+          },
+          onOpenHelp: () => {
+            state.wikiState = createInitialWikiModalState();
+            state.wikiModalOpen = true;
+            render();
+          },
+          onClose: () => {
+            state.userContextMenuOpen = false;
+            render();
+          },
+        }),
+      );
+    }
+
+    const userTrigger = document.createElement('button');
+    userTrigger.type = 'button';
+    userTrigger.className = 'sidebar-user-trigger';
+    userTrigger.setAttribute('data-testid', 'sidebar-user-trigger');
+    userTrigger.setAttribute('aria-haspopup', 'menu');
+    userTrigger.setAttribute('aria-expanded', String(state.userContextMenuOpen));
+    userTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.userContextMenuOpen = !state.userContextMenuOpen;
+      render();
+    });
+
+    const avatarEl = document.createElement('span');
+    avatarEl.className = 'sidebar-user-avatar';
+    if (state.user.avatar_url) {
+      const img = document.createElement('img');
+      img.src = state.user.avatar_url;
+      img.alt = state.user.name || state.user.email;
+      avatarEl.appendChild(img);
+    } else {
+      avatarEl.textContent = getUserInitials(state.user.name, state.user.email);
+    }
+
+    const userMeta = document.createElement('span');
+    userMeta.className = 'sidebar-user-meta';
+
     const userLabel = document.createElement('span');
-    userLabel.className = 'tree-item-label';
-    userLabel.textContent = user.name || user.email;
+    userLabel.className = 'sidebar-user-name';
+    userLabel.textContent = state.user.name || state.user.email;
+
+    const isAdmin = isPlatformAdmin(state.user);
+    const roleBadge = document.createElement('span');
+    roleBadge.className = isAdmin ? 'badge badge-admin' : 'badge badge-user';
+    roleBadge.setAttribute('data-testid', 'sidebar-user-role-badge');
+    roleBadge.textContent = isAdmin ? 'Administrador' : 'Usuário';
+
+    userMeta.append(userLabel, roleBadge);
+    userTrigger.append(avatarEl, userMeta);
+
     const logoutBtn = document.createElement('button');
     logoutBtn.type = 'button';
-    logoutBtn.className = 'btn btn-ghost btn-sm';
+    logoutBtn.className = 'btn btn-ghost btn-sm sidebar-logout-btn';
+    logoutBtn.setAttribute('data-testid', 'sidebar-logout-btn');
     logoutBtn.textContent = 'Sair';
     logoutBtn.addEventListener('click', async () => {
       try {
@@ -678,7 +1038,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         onLoggedOut();
       }
     });
-    footer.append(userLabel, logoutBtn);
+    footer.append(userTrigger, logoutBtn);
     sidebar.appendChild(footer);
 
     return sidebar;
@@ -733,20 +1093,6 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       render();
     });
 
-    const credsBtn = document.createElement('button');
-    credsBtn.type = 'button';
-    credsBtn.className = 'btn btn-secondary btn-sm';
-    credsBtn.setAttribute('data-testid', 'open-credentials-modal');
-    credsBtn.textContent = 'Integrações / Chaves';
-    credsBtn.addEventListener('click', () => {
-      const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
-      state.credentialsState.activeTab = isWorkspaceAdmin(activeWs) ? 'api-keys' : 'mcp-tokens';
-      state.credentialsState.oneTimeSecret = null;
-      state.credentialsModalOpen = true;
-      render();
-      void loadCredentialsData();
-    });
-
     const themeBtn = document.createElement('button');
     themeBtn.type = 'button';
     themeBtn.className = 'btn btn-secondary btn-sm';
@@ -770,23 +1116,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       render();
     });
 
-    right.append(searchBtn, credsBtn);
-    const currentWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
-    if (isWorkspaceAdmin(currentWs)) {
-      const opsBtn = document.createElement('button');
-      opsBtn.type = 'button';
-      opsBtn.className = 'btn btn-secondary btn-sm';
-      opsBtn.setAttribute('data-testid', 'open-ops-modal');
-      opsBtn.textContent = 'Observabilidade';
-      opsBtn.addEventListener('click', () => {
-        state.opsState.feedback = null;
-        state.opsState.dlqInspect = null;
-        state.opsModalOpen = true;
-        void loadOpsData();
-      });
-      right.appendChild(opsBtn);
-    }
-    right.append(themeBtn, toggleInspectorBtn);
+    right.append(searchBtn, themeBtn, toggleInspectorBtn);
     topbar.append(left, right);
     main.appendChild(topbar);
 

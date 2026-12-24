@@ -15,14 +15,15 @@ import (
 	"github.com/osknow/osknow/services/shared/metrics"
 )
 
-// AdminChecker valida se um usuário é Administrador em pelo menos um workspace.
+// AdminChecker valida se um usuário é Administrador global ativo da plataforma.
 type AdminChecker interface {
-	IsWorkspaceAdmin(ctx context.Context, userID string) (bool, error)
+	IsPlatformAdmin(ctx context.Context, userID string) (bool, error)
 }
 
-// OpsRouterConfig agrupa as dependências opcionais das rotas administrativas /api/v1/ops/*.
+// OpsRouterConfig agrupa as dependências das rotas de observabilidade e administração.
 type OpsRouterConfig struct {
 	OpsService   *application.OpsService
+	AdminService *application.AdminService
 	AdminChecker AdminChecker
 }
 
@@ -33,27 +34,85 @@ func NewRouter(checks map[string]health.DependencyCheck, aggregator *application
 	mux.HandleFunc("/health", health.Handler("management-api", checks, 1500*time.Millisecond))
 	mux.HandleFunc("/metrics", reg.Handler())
 
-	if aggregator != nil {
-		aggHandler := aggregatedHealthHandler(aggregator)
-		mux.HandleFunc("/api/v1/services/health", aggHandler)
-		mux.HandleFunc("/services/health", aggHandler)
+	var cfg OpsRouterConfig
+	hasCfg := len(opsCfg) > 0
+	if hasCfg {
+		cfg = opsCfg[0]
 	}
 
-	if len(opsCfg) > 0 && opsCfg[0].OpsService != nil {
-		cfg := opsCfg[0]
-		mux.Handle("/api/v1/ops/overview", requireAdmin(cfg.AdminChecker, opsOverviewHandler(cfg.OpsService)))
-		mux.Handle("/api/v1/ops/dlq", requireAdmin(cfg.AdminChecker, opsDLQPeekHandler(cfg.OpsService)))
-		mux.Handle("/api/v1/ops/dlq/reprocess", requireAdmin(cfg.AdminChecker, opsDLQReprocessHandler(cfg.OpsService)))
+	if aggregator != nil {
+		aggHandler := aggregatedHealthHandler(aggregator)
+		mux.HandleFunc("/services/health", aggHandler)
+		if hasCfg && cfg.AdminChecker != nil {
+			mux.Handle("/api/v1/services/health", requirePlatformAdmin(cfg.AdminChecker, aggHandler))
+		} else {
+			mux.HandleFunc("/api/v1/services/health", aggHandler)
+		}
+	}
+
+	if hasCfg && cfg.OpsService != nil {
+		overviewH := requirePlatformAdmin(cfg.AdminChecker, opsOverviewHandler(cfg.OpsService))
+		dlqPeekH := requirePlatformAdmin(cfg.AdminChecker, opsDLQPeekHandler(cfg.OpsService))
+		dlqReprocH := requirePlatformAdmin(cfg.AdminChecker, opsDLQReprocessHandler(cfg.OpsService))
+
+		mux.Handle("/api/v1/ops/overview", overviewH)
+		mux.Handle("/api/v1/ops/dlq", dlqPeekH)
+		mux.Handle("/api/v1/ops/dlq/reprocess", dlqReprocH)
+
+		// Aliases /api/v1/observability/*
+		mux.Handle("/api/v1/observability/overview", overviewH)
+		mux.Handle("/api/v1/observability/dlq", dlqPeekH)
+		mux.Handle("/api/v1/observability/dlq/reprocess", dlqReprocH)
+	}
+
+	if hasCfg && cfg.AdminService != nil {
+		h := NewAdminHandler(cfg.AdminService)
+		guard := func(fn http.HandlerFunc) http.Handler {
+			return requirePlatformAdmin(cfg.AdminChecker, fn)
+		}
+
+		// Módulo 1: Administração de Usuários
+		mux.Handle("GET /api/v1/admin/users", guard(h.ListUsers))
+		mux.Handle("PATCH /api/v1/admin/users/{userID}/status", guard(h.UpdateUserStatus))
+		mux.Handle("GET /api/v1/admin/users/{userID}/workspaces", guard(h.ListUserWorkspaces))
+		mux.Handle("POST /api/v1/admin/users/{userID}/workspaces", guard(h.AddUserToWorkspace))
+		mux.Handle("PATCH /api/v1/admin/users/{userID}/workspaces/{workspaceID}", guard(h.UpdateUserWorkspaceRole))
+		mux.Handle("DELETE /api/v1/admin/users/{userID}/workspaces/{workspaceID}", guard(h.RemoveUserFromWorkspace))
+
+		// Módulo 2: Gerenciamento de Cotas
+		mux.Handle("GET /api/v1/admin/quotas", guard(h.ListQuotas))
+		mux.Handle("PUT /api/v1/admin/quotas/{workspaceID}", guard(h.UpdateQuota))
+
+		// Módulo 3: Controles Globais dos Workspaces
+		mux.Handle("GET /api/v1/admin/workspaces", guard(h.ListWorkspaces))
+		mux.Handle("POST /api/v1/admin/workspaces", guard(h.CreateWorkspace))
+		mux.Handle("PATCH /api/v1/admin/workspaces/{workspaceID}", guard(h.UpdateWorkspace))
+		mux.Handle("PATCH /api/v1/admin/workspaces/{workspaceID}/status", guard(h.UpdateWorkspaceStatus))
+		mux.Handle("GET /api/v1/admin/workspaces/{workspaceID}/impact", guard(h.GetWorkspaceImpact))
+		mux.Handle("DELETE /api/v1/admin/workspaces/{workspaceID}", guard(h.DeleteWorkspace))
+
+		// Módulo 4: Conexões API/MCP
+		mux.Handle("GET /api/v1/admin/connections", guard(h.ListConnections))
+		mux.Handle("POST /api/v1/admin/connections", guard(h.CreateConnection))
+		mux.Handle("POST /api/v1/admin/connections/{type}/{id}/revoke", guard(h.RevokeConnection))
+		mux.Handle("DELETE /api/v1/admin/connections/{type}/{id}", guard(h.RevokeConnection))
+
+		// Módulo 5: Usabilidade dos Clientes
+		mux.Handle("GET /api/v1/admin/analytics/usability", guard(h.GetUsabilityAnalytics))
 	}
 
 	return reg.Middleware(mux)
 }
 
-func requireAdmin(checker AdminChecker, next http.Handler) http.Handler {
+func requirePlatformAdmin(checker AdminChecker, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		userID := strings.TrimSpace(r.Header.Get("X-User-ID"))
 		if userID == "" {
 			writeJSONError(w, http.StatusUnauthorized, "usuário não autenticado")
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Auth-Method")), "api_key") {
+			writeJSONError(w, http.StatusForbidden, "acesso negado: rotas administrativas exigem sessão humana de administrador")
 			return
 		}
 		if checker == nil {
@@ -61,13 +120,13 @@ func requireAdmin(checker AdminChecker, next http.Handler) http.Handler {
 			return
 		}
 
-		isAdmin, err := checker.IsWorkspaceAdmin(r.Context(), userID)
+		isAdmin, err := checker.IsPlatformAdmin(r.Context(), userID)
 		if err != nil {
 			writeJSONError(w, http.StatusServiceUnavailable, "falha ao verificar permissões")
 			return
 		}
 		if !isAdmin {
-			writeJSONError(w, http.StatusForbidden, "acesso negado: restrito a administradores")
+			writeJSONError(w, http.StatusForbidden, "acesso negado: restrito a administradores da plataforma")
 			return
 		}
 

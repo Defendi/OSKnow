@@ -27,9 +27,22 @@ func NewPostgresWorkspaceRepository(pool *pgxpool.Pool) *PostgresWorkspaceReposi
 // ListWorkspacesByUser lista os workspaces dos quais o usuário é membro ativo.
 func (r *PostgresWorkspaceRepository) ListWorkspacesByUser(ctx context.Context, userID string) ([]domain.Workspace, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT w.id::text, w.name, w.slug, w.is_personal, w.owner_user_id::text, wm.role, w.created_at, w.updated_at
+		SELECT
+			w.id::text,
+			w.name,
+			w.slug,
+			w.description,
+			w.status,
+			COALESCE(wq.documents_limit, w.max_documents, 100),
+			(SELECT COUNT(*) FROM documents d WHERE d.workspace_id = w.id AND d.deleted_at IS NULL),
+			w.is_personal,
+			w.owner_user_id::text,
+			wm.role,
+			w.created_at,
+			w.updated_at
 		FROM workspaces w
 		INNER JOIN workspace_members wm ON wm.workspace_id = w.id
+		LEFT JOIN workspace_quotas wq ON wq.workspace_id = w.id
 		WHERE wm.user_id = $1
 		ORDER BY w.created_at ASC
 	`, userID)
@@ -45,6 +58,10 @@ func (r *PostgresWorkspaceRepository) ListWorkspacesByUser(ctx context.Context, 
 			&ws.ID,
 			&ws.Name,
 			&ws.Slug,
+			&ws.Description,
+			&ws.Status,
+			&ws.MaxDocuments,
+			&ws.DocumentsCount,
 			&ws.IsPersonal,
 			&ws.OwnerUserID,
 			&ws.Role,
@@ -61,6 +78,96 @@ func (r *PostgresWorkspaceRepository) ListWorkspacesByUser(ctx context.Context, 
 	return workspaces, nil
 }
 
+// CountWorkspacesByUser retorna quantos workspaces ativos o usuário possui vínculo em workspace_members.
+func (r *PostgresWorkspaceRepository) CountWorkspacesByUser(ctx context.Context, userID string) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM workspace_members
+		WHERE user_id = $1
+	`, userID).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("erro ao contar workspaces do usuário: %w", err)
+	}
+	return count, nil
+}
+
+// UpdateWorkspace atualiza nome e descrição de um workspace existente.
+func (r *PostgresWorkspaceRepository) UpdateWorkspace(ctx context.Context, params domain.UpdateWorkspaceParams) (*domain.Workspace, error) {
+	var ws domain.Workspace
+	err := r.pool.QueryRow(ctx, `
+		UPDATE workspaces
+		SET name = $2,
+		    description = $3,
+		    updated_at = now()
+		WHERE id = $1
+		RETURNING id::text, name, slug, description, status, max_documents, is_personal, owner_user_id::text, created_at, updated_at
+	`, params.WorkspaceID, params.Name, params.Description).Scan(
+		&ws.ID,
+		&ws.Name,
+		&ws.Slug,
+		&ws.Description,
+		&ws.Status,
+		&ws.MaxDocuments,
+		&ws.IsPersonal,
+		&ws.OwnerUserID,
+		&ws.CreatedAt,
+		&ws.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("erro ao atualizar workspace: %w", err)
+	}
+	return &ws, nil
+}
+
+// DeleteWorkspace remove um workspace em transação protegendo contra exclusão do único workspace do usuário.
+func (r *PostgresWorkspaceRepository) DeleteWorkspace(ctx context.Context, workspaceID, userID string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("erro ao iniciar transação de exclusão de workspace: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var count int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM workspace_members
+		WHERE user_id = $1
+	`, userID).Scan(&count); err != nil {
+		return fmt.Errorf("erro ao contar workspaces do usuário: %w", err)
+	}
+	if count <= 1 {
+		return fmt.Errorf("%w: não é possível excluir o único workspace disponível", domain.ErrConflict)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE sessions
+		SET active_workspace_id = NULL
+		WHERE active_workspace_id = $1
+	`, workspaceID); err != nil {
+		return fmt.Errorf("erro ao desvincular sessões do workspace: %w", err)
+	}
+
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM workspaces
+		WHERE id = $1
+	`, workspaceID)
+	if err != nil {
+		return fmt.Errorf("erro ao excluir workspace: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("erro ao confirmar exclusão de workspace: %w", err)
+	}
+	return nil
+}
+
 // CreateWorkspace cria um workspace compartilhado e vincula o criador como Administrador na mesma transação.
 func (r *PostgresWorkspaceRepository) CreateWorkspace(ctx context.Context, params domain.CreateWorkspaceParams) (*domain.Workspace, error) {
 	tx, err := r.pool.Begin(ctx)
@@ -71,13 +178,16 @@ func (r *PostgresWorkspaceRepository) CreateWorkspace(ctx context.Context, param
 
 	var ws domain.Workspace
 	err = tx.QueryRow(ctx, `
-		INSERT INTO workspaces (name, slug, is_personal, owner_user_id)
-		VALUES ($1, $2, false, $3)
-		RETURNING id::text, name, slug, is_personal, owner_user_id::text, created_at, updated_at
-	`, params.Name, params.Slug, params.OwnerUserID).Scan(
+		INSERT INTO workspaces (name, slug, description, is_personal, owner_user_id)
+		VALUES ($1, $2, $3, false, $4)
+		RETURNING id::text, name, slug, description, status, max_documents, is_personal, owner_user_id::text, created_at, updated_at
+	`, params.Name, params.Slug, params.Description, params.OwnerUserID).Scan(
 		&ws.ID,
 		&ws.Name,
 		&ws.Slug,
+		&ws.Description,
+		&ws.Status,
+		&ws.MaxDocuments,
 		&ws.IsPersonal,
 		&ws.OwnerUserID,
 		&ws.CreatedAt,
@@ -115,14 +225,31 @@ func (r *PostgresWorkspaceRepository) CreateWorkspace(ctx context.Context, param
 func (r *PostgresWorkspaceRepository) GetWorkspaceForMember(ctx context.Context, workspaceID, userID string) (*domain.Workspace, error) {
 	var ws domain.Workspace
 	err := r.pool.QueryRow(ctx, `
-		SELECT w.id::text, w.name, w.slug, w.is_personal, w.owner_user_id::text, wm.role, w.created_at, w.updated_at
+		SELECT
+			w.id::text,
+			w.name,
+			w.slug,
+			w.description,
+			w.status,
+			COALESCE(wq.documents_limit, w.max_documents, 100),
+			(SELECT COUNT(*) FROM documents d WHERE d.workspace_id = w.id AND d.deleted_at IS NULL),
+			w.is_personal,
+			w.owner_user_id::text,
+			wm.role,
+			w.created_at,
+			w.updated_at
 		FROM workspaces w
 		INNER JOIN workspace_members wm ON wm.workspace_id = w.id
+		LEFT JOIN workspace_quotas wq ON wq.workspace_id = w.id
 		WHERE w.id = $1 AND wm.user_id = $2
 	`, workspaceID, userID).Scan(
 		&ws.ID,
 		&ws.Name,
 		&ws.Slug,
+		&ws.Description,
+		&ws.Status,
+		&ws.MaxDocuments,
+		&ws.DocumentsCount,
 		&ws.IsPersonal,
 		&ws.OwnerUserID,
 		&ws.Role,

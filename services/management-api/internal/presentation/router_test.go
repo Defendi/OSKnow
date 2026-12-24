@@ -213,7 +213,7 @@ type stubAdminChecker struct {
 	adminUserID string
 }
 
-func (s *stubAdminChecker) IsWorkspaceAdmin(_ context.Context, userID string) (bool, error) {
+func (s *stubAdminChecker) IsPlatformAdmin(_ context.Context, userID string) (bool, error) {
 	return userID == s.adminUserID, nil
 }
 

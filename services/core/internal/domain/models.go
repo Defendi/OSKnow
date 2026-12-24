@@ -19,14 +19,18 @@ func IsValidRole(role string) bool {
 
 // Workspace representa um tenant isolado do sistema.
 type Workspace struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Slug        string    `json:"slug"`
-	IsPersonal  bool      `json:"is_personal"`
-	OwnerUserID string    `json:"owner_user_id"`
-	Role        string    `json:"role,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Slug           string    `json:"slug"`
+	Description    string    `json:"description,omitempty"`
+	Status         string    `json:"status,omitempty"`
+	MaxDocuments   int64     `json:"max_documents,omitempty"`
+	DocumentsCount int64     `json:"documents_count"`
+	IsPersonal     bool      `json:"is_personal"`
+	OwnerUserID    string    `json:"owner_user_id"`
+	Role           string    `json:"role,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // WorkspaceMember representa o vínculo ativo de um usuário em um workspace.

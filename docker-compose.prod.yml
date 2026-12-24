@@ -97,6 +97,15 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET obrigatorio}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER}:${RABBITMQ_PASS}@rabbitmq:5672/osknow}
+      LLDAP_ENABLED: ${LLDAP_ENABLED:-true}
+      LLDAP_URL: ${LLDAP_URL:-ldap://lldap:3890}
+      LLDAP_BASE_DN: ${LLDAP_BASE_DN:-dc=gotryx,dc=com,dc=br}
+      LLDAP_BIND_DN: ${LLDAP_BIND_DN:-uid=admin,ou=people,dc=gotryx,dc=com,dc=br}
+      LLDAP_BIND_PASSWORD: ${LLDAP_BIND_PASSWORD:?LLDAP_BIND_PASSWORD obrigatoria}
+      LLDAP_USER_SEARCH_BASE: ${LLDAP_USER_SEARCH_BASE:-ou=people,dc=gotryx,dc=com,dc=br}
+      LLDAP_GROUP_SEARCH_BASE: ${LLDAP_GROUP_SEARCH_BASE:-ou=groups,dc=gotryx,dc=com,dc=br}
+      LLDAP_ADMIN_GROUP: ${LLDAP_ADMIN_GROUP:-osknow_admin}
+      LLDAP_TIMEOUT_SECONDS: ${LLDAP_TIMEOUT_SECONDS:-5}
     depends_on:
       postgres:
         condition: service_healthy
@@ -323,6 +332,7 @@ services:
       osknow_net:
         aliases:
           - osknow-gateway
+          - gateway
       gotryx_net:
         aliases:
           - osknow-gateway
@@ -447,4 +457,4 @@ networks:
           gateway: 172.24.0.1
   gotryx_net:
     external: true
-    name: ${GOTRYX_NETWORK:-gotryx_net}
+    name: ${GOTRYX_NETWORK:-composes_gotryx_net}

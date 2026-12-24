@@ -3,8 +3,22 @@ import {
   type APIKeyCreated,
   APIKeyCreatedSchema,
   APIKeySchema,
+  type AdminConnection,
+  AdminConnectionSchema,
+  type AdminQuotaItem,
+  AdminQuotaItemSchema,
+  type AdminUser,
+  type AdminUserList,
+  AdminUserListSchema,
+  AdminUserSchema,
+  type AdminWorkspace,
+  AdminWorkspaceSchema,
+  type AuthProviders,
+  AuthProvidersSchema,
   type Collection,
   CollectionSchema,
+  type CreateConnectionResult,
+  CreateConnectionResultSchema,
   type DLQInspectResponse,
   DLQInspectResponseSchema,
   type DLQReprocessResult,
@@ -36,12 +50,24 @@ import {
   OpsOverviewSchema,
   type RestoreDocumentResult,
   RestoreDocumentResultSchema,
+  type RevokeConnectionResult,
+  RevokeConnectionResultSchema,
   type SearchMode,
   type SearchResponse,
   SearchResponseSchema,
   type SessionResponse,
   SessionResponseSchema,
+  type UpdateQuotaResult,
+  UpdateQuotaResultSchema,
+  type UsabilityAnalytics,
+  UsabilityAnalyticsSchema,
+  type UserProfile,
+  UserProfileSchema,
+  type UserWorkspaceMembership,
+  UserWorkspaceMembershipSchema,
   type Workspace,
+  type WorkspaceImpact,
+  WorkspaceImpactSchema,
   type WorkspaceQuota,
   WorkspaceQuotaSchema,
   WorkspaceSchema,
@@ -163,10 +189,21 @@ export class ApiClient {
     return this.request('/auth/me', SessionResponseSchema);
   }
 
+  public getAuthProviders(): Promise<AuthProviders> {
+    return this.request('/auth/providers', AuthProvidersSchema);
+  }
+
   public login(email: string, password: string): Promise<SessionResponse> {
     return this.request('/auth/login', SessionResponseSchema, {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    });
+  }
+
+  public loginLLDAP(username: string, password: string): Promise<SessionResponse> {
+    return this.request('/auth/lldap/login', SessionResponseSchema, {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
     });
   }
 
@@ -179,6 +216,45 @@ export class ApiClient {
 
   public logout(): Promise<void> {
     return this.requestVoid('/auth/logout', { method: 'POST' });
+  }
+
+  public async getProfile(): Promise<UserProfile> {
+    const res = await this.request('/api/v1/me', z.object({ user: UserProfileSchema }));
+    return res.user;
+  }
+
+  public async updateProfile(payload: {
+    name: string;
+    avatar_url?: string;
+    contact_email?: string;
+    job_title?: string;
+    bio?: string;
+  }): Promise<UserProfile> {
+    const res = await this.request('/api/v1/me', z.object({ user: UserProfileSchema }), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    return res.user;
+  }
+
+  public async uploadAvatar(file: File): Promise<string> {
+    const formData = new FormData();
+    formData.append('avatar', file);
+    const res = await this.request('/api/v1/me/avatar', z.object({ avatar_url: z.string() }), {
+      method: 'POST',
+      body: formData,
+    });
+    return res.avatar_url;
+  }
+
+  public async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await this.request('/api/v1/me/password', z.object({ status: z.string() }), {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+      }),
+    });
   }
 
   public async listWorkspaces(): Promise<Workspace[]> {
@@ -194,12 +270,34 @@ export class ApiClient {
     return res.workspaces;
   }
 
-  public async createWorkspace(name: string): Promise<Workspace> {
+  public async createWorkspace(name: string, description = ''): Promise<Workspace> {
     const res = await this.request('/api/v1/workspaces', z.object({ workspace: WorkspaceSchema }), {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, description }),
     });
     return res.workspace;
+  }
+
+  public async updateWorkspace(
+    workspaceId: string,
+    name: string,
+    description = '',
+  ): Promise<Workspace> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+      z.object({ workspace: WorkspaceSchema }),
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ name, description }),
+      },
+    );
+    return res.workspace;
+  }
+
+  public deleteWorkspace(workspaceId: string): Promise<void> {
+    return this.requestVoid(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'DELETE',
+    });
   }
 
   public async listCollections(workspaceId: string): Promise<Collection[]> {
@@ -757,6 +855,276 @@ export class ApiClient {
       method: 'POST',
       body: JSON.stringify({ queue, count }),
     });
+  }
+
+  // --- Painel Administrativo (/api/v1/admin/*) ---
+
+  public async listAdminUsers(filters?: {
+    q?: string;
+    provider?: string;
+    role?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<AdminUserList> {
+    const qs = new URLSearchParams();
+    if (filters?.q) qs.set('q', filters.q);
+    if (filters?.provider) qs.set('provider', filters.provider);
+    if (filters?.role) qs.set('role', filters.role);
+    if (filters?.status) qs.set('status', filters.status);
+    if (filters?.limit) qs.set('limit', String(filters.limit));
+    if (filters?.offset) qs.set('offset', String(filters.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request(`/api/v1/admin/users${suffix}`, AdminUserListSchema);
+  }
+
+  public async updateAdminUserStatus(userId: string, isActive: boolean): Promise<AdminUser> {
+    const res = await this.request(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/status`,
+      z.object({ user: AdminUserSchema }),
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: isActive }),
+      },
+    );
+    return res.user;
+  }
+
+  public async listAdminUserWorkspaces(userId: string): Promise<UserWorkspaceMembership[]> {
+    const res = await this.request(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/workspaces`,
+      z.object({
+        memberships: z
+          .array(UserWorkspaceMembershipSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.memberships;
+  }
+
+  public async addAdminUserWorkspace(
+    userId: string,
+    workspaceId: string,
+    role: 'Administrador' | 'Membro',
+  ): Promise<UserWorkspaceMembership> {
+    const res = await this.request(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/workspaces`,
+      z.object({ membership: UserWorkspaceMembershipSchema }),
+      {
+        method: 'POST',
+        body: JSON.stringify({ workspace_id: workspaceId, role }),
+      },
+    );
+    return res.membership;
+  }
+
+  public async updateAdminUserWorkspaceRole(
+    userId: string,
+    workspaceId: string,
+    role: 'Administrador' | 'Membro',
+  ): Promise<UserWorkspaceMembership> {
+    const res = await this.request(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/workspaces/${encodeURIComponent(workspaceId)}`,
+      z.object({ membership: UserWorkspaceMembershipSchema }),
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      },
+    );
+    return res.membership;
+  }
+
+  public removeAdminUserWorkspace(
+    userId: string,
+    workspaceId: string,
+    force = false,
+  ): Promise<void> {
+    const qs = force ? '?force=true' : '';
+    return this.requestVoid(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/workspaces/${encodeURIComponent(workspaceId)}${qs}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async listAdminQuotas(): Promise<AdminQuotaItem[]> {
+    const res = await this.request(
+      '/api/v1/admin/quotas',
+      z.object({
+        quotas: z
+          .array(AdminQuotaItemSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.quotas;
+  }
+
+  public async updateAdminQuota(
+    workspaceId: string,
+    maxDocuments: number,
+    storageLimitBytes?: number,
+  ): Promise<UpdateQuotaResult> {
+    return this.request(
+      `/api/v1/admin/quotas/${encodeURIComponent(workspaceId)}`,
+      UpdateQuotaResultSchema,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          max_documents: maxDocuments,
+          ...(storageLimitBytes !== undefined ? { storage_limit_bytes: storageLimitBytes } : {}),
+        }),
+      },
+    );
+  }
+
+  public async listAdminWorkspaces(filters?: {
+    q?: string;
+    status?: string;
+  }): Promise<AdminWorkspace[]> {
+    const qs = new URLSearchParams();
+    if (filters?.q) qs.set('q', filters.q);
+    if (filters?.status) qs.set('status', filters.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.request(
+      `/api/v1/admin/workspaces${suffix}`,
+      z.object({
+        workspaces: z
+          .array(AdminWorkspaceSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.workspaces;
+  }
+
+  public async createAdminWorkspace(payload: {
+    name: string;
+    description?: string;
+    max_documents?: number;
+    owner_user_id?: string;
+  }): Promise<AdminWorkspace> {
+    const res = await this.request(
+      '/api/v1/admin/workspaces',
+      z.object({ workspace: AdminWorkspaceSchema }),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return res.workspace;
+  }
+
+  public async updateAdminWorkspace(
+    workspaceId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      max_documents?: number;
+      status?: 'active' | 'suspended';
+    },
+  ): Promise<AdminWorkspace> {
+    const res = await this.request(
+      `/api/v1/admin/workspaces/${encodeURIComponent(workspaceId)}`,
+      z.object({ workspace: AdminWorkspaceSchema }),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    );
+    return res.workspace;
+  }
+
+  public async updateAdminWorkspaceStatus(
+    workspaceId: string,
+    status: 'active' | 'suspended',
+  ): Promise<AdminWorkspace> {
+    const res = await this.request(
+      `/api/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/status`,
+      z.object({ workspace: AdminWorkspaceSchema }),
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    );
+    return res.workspace;
+  }
+
+  public getAdminWorkspaceImpact(workspaceId: string): Promise<WorkspaceImpact> {
+    return this.request(
+      `/api/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/impact`,
+      WorkspaceImpactSchema,
+    );
+  }
+
+  public deleteAdminWorkspace(workspaceId: string, confirmName: string): Promise<void> {
+    return this.requestVoid(`/api/v1/admin/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ confirm_name: confirmName }),
+    });
+  }
+
+  public async listAdminConnections(filters?: {
+    type?: string;
+    workspace_id?: string;
+    status?: string;
+    scope?: string;
+  }): Promise<AdminConnection[]> {
+    const qs = new URLSearchParams();
+    if (filters?.type) qs.set('type', filters.type);
+    if (filters?.workspace_id) qs.set('workspace_id', filters.workspace_id);
+    if (filters?.status) qs.set('status', filters.status);
+    if (filters?.scope) qs.set('scope', filters.scope);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.request(
+      `/api/v1/admin/connections${suffix}`,
+      z.object({
+        connections: z
+          .array(AdminConnectionSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.connections;
+  }
+
+  public createAdminConnection(payload: {
+    type: 'api_key' | 'mcp_token';
+    workspace_id: string;
+    user_id?: string;
+    name: string;
+    scopes: string[];
+    read_only?: boolean;
+    expires_at?: string | null;
+  }): Promise<CreateConnectionResult> {
+    return this.request('/api/v1/admin/connections', CreateConnectionResultSchema, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  public revokeAdminConnection(
+    type: 'api_key' | 'mcp_token',
+    id: string,
+  ): Promise<RevokeConnectionResult> {
+    return this.request(
+      `/api/v1/admin/connections/${encodeURIComponent(type)}/${encodeURIComponent(id)}/revoke`,
+      RevokeConnectionResultSchema,
+      { method: 'POST' },
+    );
+  }
+
+  public getAdminUsabilityAnalytics(params?: {
+    from?: string;
+    to?: string;
+    workspace_id?: string;
+  }): Promise<UsabilityAnalytics> {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.workspace_id) qs.set('workspace_id', params.workspace_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request(`/api/v1/admin/analytics/usability${suffix}`, UsabilityAnalyticsSchema);
   }
 }
 

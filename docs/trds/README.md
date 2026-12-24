@@ -5,7 +5,7 @@ Este diretório contém os **Technical Requirements Documents (TRDs)** detalhado
 ## Relação entre TRD Global e TRDs por Etapa
 
 - **[`docs/trd.md`](../trd.md) (TRD Global):** Define a visão técnica transversal e estável de todo o projeto (stack dos 3 ambientes, arquitetura macro, requisitos não-funcionais globais, dependências compartilhadas, padrões de engenharia e índice de ADRs).
-- **`docs/trds/TRD-001` a `TRD-005` (TRDs por Etapa):** Traduzem cada PRD específico (`PRD-002` a `PRD-006`) em módulos, fluxos técnicos, requisitos não-funcionais, dependências e estratégias de verificação específicos da respectiva entrega, mantendo coesão ponta a ponta.
+- **`docs/trds/TRD-001` a `TRD-006` (TRDs por Etapa):** Traduzem cada PRD específico (`PRD-002` a `PRD-007`) em módulos, fluxos técnicos, requisitos não-funcionais, dependências e estratégias de verificação específicos da respectiva entrega, mantendo coesão ponta a ponta.
 
 ## Catálogo de TRDs
 
@@ -16,3 +16,4 @@ Este diretório contém os **Technical Requirements Documents (TRDs)** detalhado
 | [`TRD-003-etapa-3-knowledge.md`](./TRD-003-etapa-3-knowledge.md) | **Etapa 3 — Knowledge** | [`PRD-004`](../prds/PRD-004-etapa-3-knowledge.md) | `OSKnow Library` (original/processado/anexos, relacionamentos, diff e restauração `vN+1`), `OSKnow Search` híbrido (`PostgreSQL FTS + pgvector`, RRF, `EmbeddingProvider` plugável) e Backoffice completo |
 | [`TRD-004-etapa-4-agents-e-integracoes.md`](./TRD-004-etapa-4-agents-e-integracoes.md) | **Etapa 4 — Agents & Integrations** | [`PRD-005`](../prds/PRD-005-etapa-4-agents-e-integracoes.md) | Perfis separados de acesso programático (API Keys REST vs. Tokens MCP granulares por Coleção/Caderno e leitura/escrita), REST Pública e `MCP Server` (`FastMCP` com 6 ferramentas) |
 | [`TRD-005-etapa-5-maturity.md`](./TRD-005-etapa-5-maturity.md) | **Etapa 5 — Maturity** | [`PRD-006`](../prds/PRD-006-etapa-5-maturity.md) | Auditoria unificada, quotas e rate limiting multi-tenant, observabilidade completa (DLQ, `/metrics`, OTel), testes de carga/segurança e governança open source sob Licença MIT |
+| [`TRD-006-etapa-6-lldap-admin-e-menu-contexto.md`](./TRD-006-etapa-6-lldap-admin-e-menu-contexto.md) | **Etapa 6 — v1.1 (LLDAP, Admin & Menu de Contexto)** | [`PRD-007`](../prds/PRD-007-lldap-admin-e-menu-contexto.md) | Integração SSO LLDAP (JIT + `LLDAP_ADMIN_GROUP`), RBAC global (`platform_role`), Painel Administrativo (Usuários, Cotas, Workspaces, API/MCP, Usabilidade), Menu de Contexto, Perfil e Wiki |

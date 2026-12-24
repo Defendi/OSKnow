@@ -5,6 +5,7 @@ import "context"
 // WorkspaceQuota representa o consumo atual e os limites configurados de um workspace.
 type WorkspaceQuota struct {
 	WorkspaceID       string  `json:"workspace_id"`
+	WorkspaceStatus   string  `json:"workspace_status,omitempty"`
 	StorageUsedBytes  int64   `json:"storage_used_bytes"`
 	StorageLimitBytes int64   `json:"storage_limit_bytes"`
 	DocumentsCount    int64   `json:"documents_count"`

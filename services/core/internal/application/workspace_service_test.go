@@ -68,6 +68,38 @@ func (m *memWorkspaceRepo) ListWorkspacesByUser(_ context.Context, userID string
 	return out, nil
 }
 
+func (m *memWorkspaceRepo) CountWorkspacesByUser(_ context.Context, userID string) (int, error) {
+	count := 0
+	for _, wsMembers := range m.members {
+		if _, ok := wsMembers[userID]; ok {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (m *memWorkspaceRepo) UpdateWorkspace(_ context.Context, params domain.UpdateWorkspaceParams) (*domain.Workspace, error) {
+	ws, ok := m.workspaces[params.WorkspaceID]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	ws.Name = params.Name
+	ws.Description = params.Description
+	ws.UpdatedAt = time.Now().UTC()
+	m.workspaces[params.WorkspaceID] = ws
+	cp := ws
+	return &cp, nil
+}
+
+func (m *memWorkspaceRepo) DeleteWorkspace(_ context.Context, workspaceID, _ string) error {
+	if _, ok := m.workspaces[workspaceID]; !ok {
+		return domain.ErrNotFound
+	}
+	delete(m.workspaces, workspaceID)
+	delete(m.members, workspaceID)
+	return nil
+}
+
 func (m *memWorkspaceRepo) CreateWorkspace(_ context.Context, params domain.CreateWorkspaceParams) (*domain.Workspace, error) {
 	now := time.Now().UTC()
 	ws := domain.Workspace{
@@ -333,5 +365,58 @@ func TestWorkspaceService_InvitationFlowAndRevocation(t *testing.T) {
 	}
 	if _, err := svc.GetWorkspace(context.Background(), testUserMemberID, ws.ID); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("esperava ErrForbidden imediatamente após remoção, obtido %v", err)
+	}
+}
+
+func TestWorkspaceService_UpdateAndDeleteWorkspace_ProtectsLastWorkspace(t *testing.T) {
+	repo := newMemRepo()
+	svc := NewWorkspaceService(repo, &stubTokenGen{})
+
+	ws1, err := svc.CreateWorkspaceWithDescription(context.Background(), testUserAdminID, "Workspace Um", "Descrição inicial")
+	if err != nil {
+		t.Fatalf("erro ao criar workspace 1: %v", err)
+	}
+
+	// Atualizar workspace com sucesso
+	updated, err := svc.UpdateWorkspace(context.Background(), testUserAdminID, ws1.ID, "Workspace Renomeado", "Nova descrição", false)
+	if err != nil {
+		t.Fatalf("erro ao atualizar workspace: %v", err)
+	}
+	if updated.Name != "Workspace Renomeado" || updated.Description != "Nova descrição" {
+		t.Errorf("workspace atualizado incorreto: %+v", updated)
+	}
+
+	// Validação de descrição > 500 caracteres
+	if _, err := svc.UpdateWorkspace(context.Background(), testUserAdminID, ws1.ID, "Nome", strings.Repeat("x", 501), false); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("esperava ErrValidation para descrição > 500, obtido %v", err)
+	}
+
+	// Usuário não membro não pode atualizar (quando não é platform admin)
+	if _, err := svc.UpdateWorkspace(context.Background(), testUserOtherID, ws1.ID, "Hack", "", false); !errors.Is(err, domain.ErrForbidden) {
+		t.Errorf("esperava ErrForbidden para usuário sem vínculo, obtido %v", err)
+	}
+
+	// Bloqueia exclusão quando usuário tem apenas 1 workspace (409 Conflict)
+	if err := svc.DeleteWorkspace(context.Background(), testUserAdminID, ws1.ID); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("esperava ErrConflict ao excluir único workspace, obtido %v", err)
+	}
+
+	// Adiciona segundo workspace no repo e permite deletar o primeiro
+	ws2ID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	repo.workspaces[ws2ID] = domain.Workspace{
+		ID:          ws2ID,
+		Name:        "Workspace Dois",
+		Slug:        "ws-dois",
+		OwnerUserID: testUserAdminID,
+	}
+	repo.members[ws2ID] = map[string]domain.WorkspaceMember{
+		testUserAdminID: {ID: "mem-2", WorkspaceID: ws2ID, UserID: testUserAdminID, Role: domain.RoleAdministrator},
+	}
+
+	if err := svc.DeleteWorkspace(context.Background(), testUserAdminID, ws1.ID); err != nil {
+		t.Fatalf("esperava sucesso ao excluir workspace quando há outro disponível, obtido %v", err)
+	}
+	if _, exists := repo.workspaces[ws1.ID]; exists {
+		t.Fatal("workspace 1 deveria ter sido removido")
 	}
 }

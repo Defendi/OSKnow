@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// PostgresAdminChecker verifica no PostgreSQL se um usuário é Administrador em pelo menos um workspace.
+// PostgresAdminChecker verifica no PostgreSQL se um usuário possui papel global de administrador ativo.
 type PostgresAdminChecker struct {
 	pool *pgxpool.Pool
 }
@@ -17,8 +17,8 @@ func NewPostgresAdminChecker(pool *pgxpool.Pool) *PostgresAdminChecker {
 	return &PostgresAdminChecker{pool: pool}
 }
 
-// IsWorkspaceAdmin retorna true se userID possuir papel 'Administrador' em algum workspace.
-func (c *PostgresAdminChecker) IsWorkspaceAdmin(ctx context.Context, userID string) (bool, error) {
+// IsPlatformAdmin retorna true somente se o usuário existir, estiver ativo e possuir platform_role = 'admin'.
+func (c *PostgresAdminChecker) IsPlatformAdmin(ctx context.Context, userID string) (bool, error) {
 	trimmed := strings.TrimSpace(userID)
 	if !isValidUUID(trimmed) {
 		return false, nil
@@ -28,8 +28,10 @@ func (c *PostgresAdminChecker) IsWorkspaceAdmin(ctx context.Context, userID stri
 	err := c.pool.QueryRow(ctx,
 		`SELECT EXISTS (
 			SELECT 1
-			FROM workspace_members
-			WHERE user_id = $1 AND role = 'Administrador'
+			FROM users
+			WHERE id = $1
+			  AND platform_role = 'admin'
+			  AND is_active = true
 		)`,
 		trimmed,
 	).Scan(&isAdmin)

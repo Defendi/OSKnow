@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	maxWorkspaceNameLen = 120
-	invitationTTL       = 7 * 24 * time.Hour
+	maxWorkspaceNameLen        = 120
+	maxWorkspaceDescriptionLen = 500
+	invitationTTL              = 7 * 24 * time.Hour
 )
 
 // WorkspaceService implementa os casos de uso de workspaces, membros e convites.
@@ -44,12 +45,21 @@ func (s *WorkspaceService) ListWorkspaces(ctx context.Context, userID string) ([
 
 // CreateWorkspace cria um workspace compartilhado e vincula o criador como Administrador.
 func (s *WorkspaceService) CreateWorkspace(ctx context.Context, userID, name string) (*domain.Workspace, error) {
+	return s.CreateWorkspaceWithDescription(ctx, userID, name, "")
+}
+
+// CreateWorkspaceWithDescription cria um workspace com nome e descrição opcional.
+func (s *WorkspaceService) CreateWorkspaceWithDescription(ctx context.Context, userID, name, description string) (*domain.Workspace, error) {
 	if !IsValidUUID(userID) {
 		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
 	}
 	trimmedName := strings.TrimSpace(name)
 	if trimmedName == "" || len([]rune(trimmedName)) > maxWorkspaceNameLen {
 		return nil, fmt.Errorf("%w: nome do workspace é obrigatório (máx %d caracteres)", domain.ErrValidation, maxWorkspaceNameLen)
+	}
+	trimmedDesc := strings.TrimSpace(description)
+	if len([]rune(trimmedDesc)) > maxWorkspaceDescriptionLen {
+		return nil, fmt.Errorf("%w: descrição do workspace deve ter no máximo %d caracteres", domain.ErrValidation, maxWorkspaceDescriptionLen)
 	}
 
 	slug, err := buildUniqueSlug(trimmedName)
@@ -60,8 +70,70 @@ func (s *WorkspaceService) CreateWorkspace(ctx context.Context, userID, name str
 	return s.repo.CreateWorkspace(ctx, domain.CreateWorkspaceParams{
 		Name:        trimmedName,
 		Slug:        slug,
+		Description: trimmedDesc,
 		OwnerUserID: userID,
 	})
+}
+
+// UpdateWorkspace atualiza nome e descrição de um workspace, exigindo Administrador do workspace ou admin global.
+func (s *WorkspaceService) UpdateWorkspace(ctx context.Context, actorUserID, workspaceID, name, description string, isPlatformAdmin bool) (*domain.Workspace, error) {
+	if !IsValidUUID(actorUserID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) {
+		return nil, fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+	}
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" || len([]rune(trimmedName)) > maxWorkspaceNameLen {
+		return nil, fmt.Errorf("%w: nome do workspace é obrigatório (máx %d caracteres)", domain.ErrValidation, maxWorkspaceNameLen)
+	}
+	trimmedDesc := strings.TrimSpace(description)
+	if len([]rune(trimmedDesc)) > maxWorkspaceDescriptionLen {
+		return nil, fmt.Errorf("%w: descrição do workspace deve ter no máximo %d caracteres", domain.ErrValidation, maxWorkspaceDescriptionLen)
+	}
+
+	if !isPlatformAdmin {
+		if err := s.requireAdmin(ctx, workspaceID, actorUserID); err != nil {
+			return nil, err
+		}
+	}
+
+	ws, err := s.repo.UpdateWorkspace(ctx, domain.UpdateWorkspaceParams{
+		WorkspaceID: workspaceID,
+		Name:        trimmedName,
+		Description: trimmedDesc,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ws.Role == "" {
+		ws.Role = domain.RoleAdministrator
+	}
+	return ws, nil
+}
+
+// DeleteWorkspace remove um workspace se o usuário for Administrador e possuir mais de um workspace.
+func (s *WorkspaceService) DeleteWorkspace(ctx context.Context, actorUserID, workspaceID string) error {
+	if !IsValidUUID(actorUserID) {
+		return fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) {
+		return fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+	}
+
+	if err := s.requireAdmin(ctx, workspaceID, actorUserID); err != nil {
+		return err
+	}
+
+	count, err := s.repo.CountWorkspacesByUser(ctx, actorUserID)
+	if err != nil {
+		return err
+	}
+	if count <= 1 {
+		return fmt.Errorf("%w: não é possível excluir o único workspace disponível", domain.ErrConflict)
+	}
+
+	return s.repo.DeleteWorkspace(ctx, workspaceID, actorUserID)
 }
 
 // GetWorkspace retorna os detalhes de um workspace apenas se o usuário for membro ativo.

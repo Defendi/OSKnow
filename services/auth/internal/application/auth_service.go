@@ -22,6 +22,9 @@ const (
 	minPasswordLength      = 8
 	maxPasswordLength      = 128
 	maxNameLength          = 120
+	maxJobTitleLength      = 120
+	maxBioLength           = 300
+	maxAvatarURLLength     = 3 * 1024 * 1024 // suporta data URI base64 de imagem até 2 MiB
 	maxFailedLoginAttempts = 5
 	failureWindow          = 15 * time.Minute
 	baseLockDuration       = 1 * time.Minute
@@ -48,13 +51,40 @@ type LoginInput struct {
 	IPAddress string
 }
 
-// AuthService implementa os casos de uso de autenticação local, SSO OAuth e gestão de sessão.
+// LLDAPLoginInput representa os dados recebidos para login corporativo via LLDAP.
+type LLDAPLoginInput struct {
+	Username  string
+	Password  string
+	UserAgent string
+	IPAddress string
+}
+
+// UpdateProfileInput representa os dados editáveis do perfil pessoal do usuário.
+type UpdateProfileInput struct {
+	UserID       string
+	Name         string
+	AvatarURL    *string
+	ContactEmail string
+	JobTitle     string
+	Bio          string
+}
+
+// ChangePasswordInput representa os dados para troca de senha de uma conta local.
+type ChangePasswordInput struct {
+	UserID          string
+	CurrentPassword string
+	NewPassword     string
+}
+
+// AuthService implementa os casos de uso de autenticação local, SSO OAuth, LLDAP e gestão de sessão.
 type AuthService struct {
 	repo             domain.AuthRepository
 	hasher           domain.PasswordHasher
 	tokens           domain.TokenGenerator
 	oauth            domain.OAuthProvider
 	oauthStateSecret []byte
+	lldap            domain.LLDAPProvider
+	lldapEnabled     bool
 	sessionTTL       time.Duration
 	now              func() time.Time
 }
@@ -82,6 +112,22 @@ func (s *AuthService) WithOAuth(provider domain.OAuthProvider, stateSecret strin
 		s.oauthStateSecret = sum[:]
 	}
 	return s
+}
+
+// WithLLDAP configura o provedor LLDAP (LDAP v3) e seu estado de habilitação.
+func (s *AuthService) WithLLDAP(provider domain.LLDAPProvider, enabled bool) *AuthService {
+	s.lldap = provider
+	s.lldapEnabled = enabled && provider != nil
+	return s
+}
+
+// ProvidersStatus retorna quais provedores de autenticação estão ativos na instância.
+func (s *AuthService) ProvidersStatus() domain.AuthProvidersStatus {
+	return domain.AuthProvidersStatus{
+		Google: s.oauth != nil && len(s.oauthStateSecret) > 0,
+		LLDAP:  s.lldapEnabled && s.lldap != nil,
+		Local:  true,
+	}
 }
 
 // WithClock permite sobrescrever o relógio para testes determinísticos.
@@ -145,9 +191,13 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*domain.Auth
 	if err != nil {
 		return nil, err
 	}
-	if user == nil || !user.IsActive || user.PasswordHash == "" {
+	if user == nil || user.PasswordHash == "" {
 		_, _ = s.hasher.Verify(input.Password, dummyArgon2idHash)
 		return nil, domain.ErrInvalidCredentials
+	}
+	if !user.IsActive {
+		_, _ = s.hasher.Verify(input.Password, dummyArgon2idHash)
+		return nil, domain.ErrAccountInactive
 	}
 
 	now := s.now()
@@ -186,6 +236,72 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*domain.Auth
 		return nil, err
 	}
 
+	_ = s.repo.UpdateLastLoginAt(ctx, user.ID, now)
+
+	return s.issueSession(ctx, *user, *ws, input.UserAgent, input.IPAddress)
+}
+
+// LoginLLDAP autentica via diretório LLDAP, executa provisionamento JIT e sincroniza platform_role.
+func (s *AuthService) LoginLLDAP(ctx context.Context, input LLDAPLoginInput) (*domain.AuthResult, error) {
+	if !s.lldapEnabled || s.lldap == nil {
+		return nil, domain.ErrLLDAPDisabled
+	}
+
+	username := strings.TrimSpace(input.Username)
+	if username == "" || input.Password == "" {
+		return nil, fmt.Errorf("%w: usuário e senha são obrigatórios", domain.ErrInvalidInput)
+	}
+	if len(username) > 255 {
+		return nil, fmt.Errorf("%w: usuário excede o tamanho máximo permitido", domain.ErrInvalidInput)
+	}
+
+	lldapUser, err := s.lldap.Authenticate(ctx, username, input.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	email, err := normalizeAndValidateEmail(lldapUser.Email)
+	if err != nil {
+		return nil, err
+	}
+
+	name := strings.TrimSpace(lldapUser.DisplayName)
+	if name == "" {
+		name = strings.TrimSpace(lldapUser.UID)
+	}
+	if name == "" {
+		name = strings.Split(email, "@")[0]
+	}
+	if len([]rune(name)) > maxNameLength {
+		name = string([]rune(name)[:maxNameLength])
+	}
+
+	platformRole := "user"
+	if lldapUser.IsAdmin {
+		platformRole = "admin"
+	}
+
+	wsName := fmt.Sprintf("Workspace de %s", name)
+	wsSlug, err := buildPersonalWorkspaceSlug(name)
+	if err != nil {
+		return nil, fmt.Errorf("falha ao gerar identificador de workspace: %w", err)
+	}
+
+	user, ws, err := s.repo.UpsertLLDAPUser(ctx, domain.LLDAPIdentityParams{
+		ExternalID:    strings.TrimSpace(lldapUser.UID),
+		Email:         email,
+		Name:          name,
+		PlatformRole:  platformRole,
+		WorkspaceName: wsName,
+		WorkspaceSlug: wsSlug,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !user.IsActive {
+		return nil, domain.ErrAccountInactive
+	}
+
 	return s.issueSession(ctx, *user, *ws, input.UserAgent, input.IPAddress)
 }
 
@@ -213,6 +329,194 @@ func (s *AuthService) GetSession(ctx context.Context, rawToken string) (*domain.
 		return nil, domain.ErrUnauthorized
 	}
 	return info, nil
+}
+
+// GetProfile retorna o perfil completo do usuário autenticado com indicação de permissão para alterar senha.
+func (s *AuthService) GetProfile(ctx context.Context, userID string) (*domain.UserProfile, error) {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return nil, domain.ErrUnauthorized
+	}
+
+	user, err := s.repo.GetUserByID(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, domain.ErrUserNotFound
+	}
+	return toUserProfile(user), nil
+}
+
+// UpdateProfile valida e atualiza os dados de perfil do usuário autenticado.
+func (s *AuthService) UpdateProfile(ctx context.Context, input UpdateProfileInput) (*domain.UserProfile, error) {
+	uid := strings.TrimSpace(input.UserID)
+	if uid == "" {
+		return nil, domain.ErrUnauthorized
+	}
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" || len([]rune(name)) > maxNameLength {
+		return nil, fmt.Errorf("%w: nome é obrigatório e deve ter até %d caracteres", domain.ErrInvalidInput, maxNameLength)
+	}
+
+	contactEmail := strings.TrimSpace(input.ContactEmail)
+	if contactEmail != "" {
+		normalized, err := normalizeAndValidateEmail(contactEmail)
+		if err != nil {
+			return nil, fmt.Errorf("%w: e-mail de contato inválido", domain.ErrInvalidInput)
+		}
+		contactEmail = normalized
+	}
+
+	jobTitle := strings.TrimSpace(input.JobTitle)
+	if len([]rune(jobTitle)) > maxJobTitleLength {
+		return nil, fmt.Errorf("%w: cargo/função deve ter até %d caracteres", domain.ErrInvalidInput, maxJobTitleLength)
+	}
+
+	bio := strings.TrimSpace(input.Bio)
+	if len([]rune(bio)) > maxBioLength {
+		return nil, fmt.Errorf("%w: biografia deve ter até %d caracteres", domain.ErrInvalidInput, maxBioLength)
+	}
+
+	var sanitizedAvatar *string
+	if input.AvatarURL != nil {
+		trimmedAvatar := strings.TrimSpace(*input.AvatarURL)
+		if err := validateAvatarURL(trimmedAvatar); err != nil {
+			return nil, err
+		}
+		sanitizedAvatar = &trimmedAvatar
+	}
+
+	updated, err := s.repo.UpdateUserProfile(ctx, domain.UpdateUserProfileParams{
+		UserID:       uid,
+		Name:         name,
+		AvatarURL:    sanitizedAvatar,
+		ContactEmail: contactEmail,
+		JobTitle:     jobTitle,
+		Bio:          bio,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toUserProfile(updated), nil
+}
+
+// UpdateAvatar valida e persiste uma URL ou data URI segura de avatar para o usuário autenticado.
+func (s *AuthService) UpdateAvatar(ctx context.Context, userID, avatarURL string) (string, error) {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return "", domain.ErrUnauthorized
+	}
+
+	trimmed := strings.TrimSpace(avatarURL)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: avatar é obrigatório", domain.ErrInvalidInput)
+	}
+	if err := validateAvatarURL(trimmed); err != nil {
+		return "", err
+	}
+
+	if err := s.repo.UpdateUserAvatar(ctx, uid, trimmed); err != nil {
+		return "", err
+	}
+	return trimmed, nil
+}
+
+// ChangePassword altera a senha de contas locais (bloqueia contas Google/LLDAP com ErrPasswordManagedBySSO).
+func (s *AuthService) ChangePassword(ctx context.Context, input ChangePasswordInput) error {
+	uid := strings.TrimSpace(input.UserID)
+	if uid == "" {
+		return domain.ErrUnauthorized
+	}
+
+	user, err := s.repo.GetUserByID(ctx, uid)
+	if err != nil {
+		return err
+	}
+	if user == nil {
+		return domain.ErrUserNotFound
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(user.AuthProvider))
+	if provider != "" && provider != "local" {
+		return domain.ErrPasswordManagedBySSO
+	}
+
+	if input.CurrentPassword == "" || input.NewPassword == "" {
+		return fmt.Errorf("%w: senha atual e nova senha são obrigatórias", domain.ErrInvalidInput)
+	}
+
+	valid, err := s.hasher.Verify(input.CurrentPassword, user.PasswordHash)
+	if err != nil || !valid {
+		return domain.ErrInvalidCredentials
+	}
+
+	if err := validatePasswordStrength(input.NewPassword); err != nil {
+		return err
+	}
+
+	newHash, err := s.hasher.Hash(input.NewPassword)
+	if err != nil {
+		return fmt.Errorf("falha ao processar nova credencial: %w", err)
+	}
+
+	return s.repo.UpdateUserPassword(ctx, uid, newHash)
+}
+
+func toUserProfile(user *domain.User) *domain.UserProfile {
+	provider := strings.ToLower(strings.TrimSpace(user.AuthProvider))
+	if provider == "" {
+		provider = "local"
+	}
+	role := strings.TrimSpace(user.PlatformRole)
+	if role == "" {
+		role = "user"
+	}
+	return &domain.UserProfile{
+		ID:                user.ID,
+		Email:             user.Email,
+		Name:              user.Name,
+		AuthProvider:      provider,
+		PlatformRole:      role,
+		AvatarURL:         user.AvatarURL,
+		ContactEmail:      user.ContactEmail,
+		JobTitle:          user.JobTitle,
+		Bio:               user.Bio,
+		CanChangePassword: provider == "local",
+		LastLoginAt:       user.LastLoginAt,
+		CreatedAt:         user.CreatedAt,
+		UpdatedAt:         user.UpdatedAt,
+	}
+}
+
+func validateAvatarURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if len(raw) > maxAvatarURLLength {
+		return fmt.Errorf("%w: avatar excede o tamanho máximo permitido", domain.ErrInvalidInput)
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		if strings.ContainsAny(raw, "\r\n\t ") {
+			return fmt.Errorf("%w: URL de avatar inválida", domain.ErrInvalidInput)
+		}
+		return nil
+	}
+	if strings.HasPrefix(lower, "data:image/png;base64,") ||
+		strings.HasPrefix(lower, "data:image/jpeg;base64,") ||
+		strings.HasPrefix(lower, "data:image/webp;base64,") {
+		commaIdx := strings.IndexByte(raw, ',')
+		if commaIdx < 0 || commaIdx+1 >= len(raw) {
+			return fmt.Errorf("%w: data URI de avatar inválida", domain.ErrInvalidInput)
+		}
+		if _, err := base64.StdEncoding.DecodeString(raw[commaIdx+1:]); err != nil {
+			return fmt.Errorf("%w: conteúdo base64 do avatar inválido", domain.ErrInvalidInput)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: esquema de avatar não permitido (use https://, http:// ou imagem PNG/JPEG/WebP)", domain.ErrInvalidInput)
 }
 
 type oauthStatePayload struct {
@@ -319,6 +623,10 @@ func (s *AuthService) CompleteGoogleLogin(
 	if err != nil {
 		return nil, "/", err
 	}
+	if !user.IsActive {
+		return nil, "/", domain.ErrAccountInactive
+	}
+	_ = s.repo.UpdateLastLoginAt(ctx, user.ID, s.now())
 
 	res, err := s.issueSession(ctx, *user, *ws, userAgent, ipAddress)
 	if err != nil {

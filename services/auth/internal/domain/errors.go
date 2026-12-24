@@ -23,6 +23,16 @@ var (
 	ErrOAuthStateInvalid = errors.New("estado OAuth inválido")
 	// ErrOAuthExchangeFailed indica falha na comunicação com o provedor OAuth/OIDC.
 	ErrOAuthExchangeFailed = errors.New("falha na comunicação com o provedor OAuth")
+	// ErrAccountInactive indica conta desativada pelo administrador da plataforma.
+	ErrAccountInactive = errors.New("conta desativada pelo administrador")
+	// ErrLLDAPUnavailable indica falha de comunicação ou timeout com o diretório LLDAP.
+	ErrLLDAPUnavailable = errors.New("diretório LLDAP temporariamente indisponível")
+	// ErrLLDAPDisabled indica que a autenticação LLDAP está desabilitada na instância.
+	ErrLLDAPDisabled = errors.New("autenticação LLDAP não habilitada")
+	// ErrUserNotFound indica que o usuário solicitado não foi encontrado.
+	ErrUserNotFound = errors.New("usuário não encontrado")
+	// ErrPasswordManagedBySSO indica tentativa de alterar senha em conta autenticada por provedor SSO.
+	ErrPasswordManagedBySSO = errors.New("senha gerenciada pelo provedor de identidade SSO")
 )
 
 // RateLimitError representa bloqueio temporário por excesso de tentativas de login.

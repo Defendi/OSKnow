@@ -20,13 +20,22 @@ func NewRouter(checks map[string]health.DependencyCheck, authHandler *AuthHandle
 	if authHandler != nil {
 		mux.Handle("/auth/register", writeGuard(http.HandlerFunc(authHandler.Register)))
 		mux.Handle("/auth/login", writeGuard(http.HandlerFunc(authHandler.Login)))
+		mux.Handle("/auth/lldap/login", writeGuard(http.HandlerFunc(authHandler.LLDAPLogin)))
 		mux.Handle("/auth/logout", writeGuard(http.HandlerFunc(authHandler.Logout)))
+		mux.HandleFunc("/auth/providers", authHandler.Providers)
 		mux.HandleFunc("/auth/me", authHandler.Me)
 		mux.HandleFunc("/auth/session", authHandler.Me)
 		mux.HandleFunc("/auth/google/login", authHandler.GoogleLogin)
 		mux.HandleFunc("/auth/oauth/google/login", authHandler.GoogleLogin)
 		mux.HandleFunc("/auth/google/callback", authHandler.GoogleCallback)
 		mux.HandleFunc("/auth/oauth/google/callback", authHandler.GoogleCallback)
+
+		if ph := authHandler.ProfileHandler(); ph != nil {
+			mux.HandleFunc("GET /api/v1/me", ph.GetMe)
+			mux.Handle("PATCH /api/v1/me", writeGuard(http.HandlerFunc(ph.UpdateMe)))
+			mux.Handle("POST /api/v1/me/avatar", writeGuard(http.HandlerFunc(ph.UploadAvatar)))
+			mux.Handle("POST /api/v1/me/password", writeGuard(http.HandlerFunc(ph.ChangePassword)))
+		}
 	}
 
 	if len(credentialsHandlers) > 0 && credentialsHandlers[0] != nil {

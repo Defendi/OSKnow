@@ -28,6 +28,8 @@ const (
 type AuthUseCases interface {
 	Register(ctx context.Context, input application.RegisterInput) (*domain.AuthResult, error)
 	Login(ctx context.Context, input application.LoginInput) (*domain.AuthResult, error)
+	LoginLLDAP(ctx context.Context, input application.LLDAPLoginInput) (*domain.AuthResult, error)
+	ProvidersStatus() domain.AuthProvidersStatus
 	Logout(ctx context.Context, rawToken string) error
 	GetSession(ctx context.Context, rawToken string) (*domain.SessionInfo, error)
 	StartGoogleLogin(returnTo string) (authURL string, stateCookieValue string, expiresAt time.Time, err error)
@@ -36,10 +38,11 @@ type AuthUseCases interface {
 
 // AuthHandler expõe os endpoints HTTP de autenticação local e sessão.
 type AuthHandler struct {
-	service      AuthUseCases
-	cookieSecure bool
-	logger       *slog.Logger
-	auditPub     audit.Publisher
+	service        AuthUseCases
+	profileHandler *ProfileHandler
+	cookieSecure   bool
+	logger         *slog.Logger
+	auditPub       audit.Publisher
 }
 
 // NewAuthHandler instancia o handler HTTP de autenticação.
@@ -63,6 +66,17 @@ func (h *AuthHandler) WithAuditPublisher(pub audit.Publisher) *AuthHandler {
 	return h
 }
 
+// WithProfileHandler associa o handler de perfil pessoal (/api/v1/me*) ao roteamento de autenticação.
+func (h *AuthHandler) WithProfileHandler(ph *ProfileHandler) *AuthHandler {
+	h.profileHandler = ph
+	return h
+}
+
+// ProfileHandler retorna o handler de perfil pessoal associado, se configurado.
+func (h *AuthHandler) ProfileHandler() *ProfileHandler {
+	return h.profileHandler
+}
+
 type registerRequest struct {
 	Email    string `json:"email"`
 	Name     string `json:"name"`
@@ -71,6 +85,11 @@ type registerRequest struct {
 
 type loginRequest struct {
 	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type lldapLoginRequest struct {
+	Username string `json:"username"`
 	Password string `json:"password"`
 }
 
@@ -160,6 +179,83 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Action:        "auth.login_local",
 		Outcome:       audit.OutcomeSuccess,
 		CorrelationID: r.Header.Get("X-Correlation-ID"),
+	})
+
+	writeJSON(w, http.StatusOK, authResponse{
+		User:      result.User,
+		Workspace: result.Workspace,
+	})
+}
+
+// Providers processa GET /auth/providers informando quais provedores de login estão habilitados.
+func (h *AuthHandler) Providers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "método não permitido")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.service.ProvidersStatus())
+}
+
+// LLDAPLogin processa POST /auth/lldap/login autenticando via diretório LLDAP (2-step bind + JIT).
+func (h *AuthHandler) LLDAPLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "método não permitido")
+		return
+	}
+
+	var req lldapLoginRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "payload JSON inválido")
+		return
+	}
+
+	result, err := h.service.LoginLLDAP(r.Context(), application.LLDAPLoginInput{
+		Username:  req.Username,
+		Password:  req.Password,
+		UserAgent: r.UserAgent(),
+		IPAddress: extractClientIP(r),
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrInvalidInput):
+			writeError(w, http.StatusBadRequest, "usuário e senha são obrigatórios")
+		case errors.Is(err, domain.ErrInvalidCredentials):
+			h.logger.Warn("lldap_login_failed")
+			writeError(w, http.StatusUnauthorized, "Usuário ou senha inválidos")
+		case errors.Is(err, domain.ErrAccountInactive):
+			h.logger.Warn("lldap_login_account_inactive")
+			writeError(w, http.StatusForbidden, "Conta desativada pelo administrador")
+		case errors.Is(err, domain.ErrLLDAPDisabled):
+			writeError(w, http.StatusServiceUnavailable, "Autenticação LLDAP não habilitada")
+		case errors.Is(err, domain.ErrLLDAPUnavailable):
+			h.logger.Error("lldap_unavailable")
+			writeError(w, http.StatusServiceUnavailable, "Diretório LLDAP temporariamente indisponível")
+		default:
+			h.logger.Error("lldap_login_internal_error", "error", err)
+			writeError(w, http.StatusInternalServerError, "erro interno de autenticação")
+		}
+		return
+	}
+
+	h.setSessionCookie(w, result.RawToken, result.ExpiresAt)
+	h.logger.Info(
+		"lldap_login_succeeded",
+		"user_id", result.User.ID,
+		"workspace_id", result.Workspace.ID,
+		"platform_role", result.User.PlatformRole,
+	)
+	h.auditPub.Publish(audit.AuditEvent{
+		WorkspaceID:   result.Workspace.ID,
+		ActorType:     audit.ActorHuman,
+		ActorID:       result.User.ID,
+		ResourceType:  "session",
+		Action:        "auth.login_lldap",
+		Outcome:       audit.OutcomeSuccess,
+		CorrelationID: r.Header.Get("X-Correlation-ID"),
+		Metadata: map[string]any{
+			"provider":      "lldap",
+			"platform_role": result.User.PlatformRole,
+		},
 	})
 
 	writeJSON(w, http.StatusOK, authResponse{
@@ -263,6 +359,9 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, domain.ErrEmailNotVerified):
 			h.logger.Warn("oauth_email_not_verified")
 			writeError(w, http.StatusForbidden, "conta Google sem e-mail verificado")
+		case errors.Is(err, domain.ErrAccountInactive):
+			h.logger.Warn("oauth_account_inactive")
+			writeError(w, http.StatusForbidden, "Conta desativada pelo administrador")
 		case errors.Is(err, domain.ErrInvalidCredentials):
 			writeError(w, http.StatusUnauthorized, "credenciais inválidas")
 		case errors.Is(err, domain.ErrOAuthExchangeFailed):
@@ -308,6 +407,9 @@ func (h *AuthHandler) handleAuthError(w http.ResponseWriter, err error, operatio
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrEmailAlreadyExists):
 		writeError(w, http.StatusConflict, "e-mail já cadastrado")
+	case errors.Is(err, domain.ErrAccountInactive):
+		h.logger.Warn("login_account_inactive", "operation", operation)
+		writeError(w, http.StatusForbidden, "Conta desativada pelo administrador")
 	case errors.Is(err, domain.ErrInvalidCredentials):
 		h.logger.Warn("login_failed", "operation", operation)
 		writeError(w, http.StatusUnauthorized, "credenciais inválidas")
@@ -390,7 +492,11 @@ func readCookieValue(r *http.Request, name string) string {
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	return decodeJSONBodyWithLimit(w, r, dst, maxJSONBodyBytes)
+}
+
+func decodeJSONBodyWithLimit(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {

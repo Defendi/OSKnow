@@ -23,14 +23,16 @@ const (
 )
 
 type stubWorkspaceService struct {
-	listFn    func(ctx context.Context, userID string) ([]domain.Workspace, error)
-	createFn  func(ctx context.Context, userID, name string) (*domain.Workspace, error)
-	getFn     func(ctx context.Context, userID, workspaceID string) (*domain.Workspace, error)
-	membersFn func(ctx context.Context, userID, workspaceID string) ([]domain.WorkspaceMember, error)
-	updateFn  func(ctx context.Context, actorUserID, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error)
-	removeFn  func(ctx context.Context, actorUserID, workspaceID, targetUserID string) error
-	inviteFn  func(ctx context.Context, actorUserID, workspaceID, email, role string) (*domain.CreateInvitationResult, error)
-	acceptFn  func(ctx context.Context, userID, rawToken string) (*domain.WorkspaceMember, error)
+	listFn       func(ctx context.Context, userID string) ([]domain.Workspace, error)
+	createFn     func(ctx context.Context, userID, name string) (*domain.Workspace, error)
+	updateWsFn   func(ctx context.Context, actorUserID, workspaceID, name, description string, isPlatformAdmin bool) (*domain.Workspace, error)
+	deleteWsFn   func(ctx context.Context, actorUserID, workspaceID string) error
+	getFn        func(ctx context.Context, userID, workspaceID string) (*domain.Workspace, error)
+	membersFn    func(ctx context.Context, userID, workspaceID string) ([]domain.WorkspaceMember, error)
+	updateFn     func(ctx context.Context, actorUserID, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error)
+	removeFn     func(ctx context.Context, actorUserID, workspaceID, targetUserID string) error
+	inviteFn     func(ctx context.Context, actorUserID, workspaceID, email, role string) (*domain.CreateInvitationResult, error)
+	acceptFn     func(ctx context.Context, userID, rawToken string) (*domain.WorkspaceMember, error)
 }
 
 func (s *stubWorkspaceService) ListWorkspaces(ctx context.Context, userID string) ([]domain.Workspace, error) {
@@ -45,6 +47,28 @@ func (s *stubWorkspaceService) CreateWorkspace(ctx context.Context, userID, name
 		return s.createFn(ctx, userID, name)
 	}
 	return &domain.Workspace{ID: httpTestWorkspaceID, Name: name, Slug: "ws-1", OwnerUserID: userID, Role: domain.RoleAdministrator}, nil
+}
+
+func (s *stubWorkspaceService) CreateWorkspaceWithDescription(ctx context.Context, userID, name, description string) (*domain.Workspace, error) {
+	ws, err := s.CreateWorkspace(ctx, userID, name)
+	if ws != nil {
+		ws.Description = description
+	}
+	return ws, err
+}
+
+func (s *stubWorkspaceService) UpdateWorkspace(ctx context.Context, actorUserID, workspaceID, name, description string, isPlatformAdmin bool) (*domain.Workspace, error) {
+	if s.updateWsFn != nil {
+		return s.updateWsFn(ctx, actorUserID, workspaceID, name, description, isPlatformAdmin)
+	}
+	return &domain.Workspace{ID: workspaceID, Name: name, Description: description, Slug: "ws-1", OwnerUserID: actorUserID, Role: domain.RoleAdministrator}, nil
+}
+
+func (s *stubWorkspaceService) DeleteWorkspace(ctx context.Context, actorUserID, workspaceID string) error {
+	if s.deleteWsFn != nil {
+		return s.deleteWsFn(ctx, actorUserID, workspaceID)
+	}
+	return nil
 }
 
 func (s *stubWorkspaceService) GetWorkspace(ctx context.Context, userID, workspaceID string) (*domain.Workspace, error) {
@@ -277,5 +301,46 @@ func TestCore_WriteGuard_BlocksWritesOnDBFailure(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("%s %s: esperava 503, obtido %d (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestCore_PatchAndDeleteWorkspace_Routes(t *testing.T) {
+	svc := &stubWorkspaceService{
+		deleteWsFn: func(_ context.Context, _, workspaceID string) error {
+			if workspaceID == "99999999-9999-4999-8999-999999999999" {
+				return domain.ErrConflict
+			}
+			return nil
+		},
+	}
+	router := NewRouter(map[string]health.DependencyCheck{
+		"postgres": func(ctx context.Context) error { return nil },
+	}, RouterHandlers{Workspace: NewWorkspaceHandler(svc, nil)}, nil)
+
+	// PATCH /api/v1/workspaces/{id} -> 200 OK
+	reqPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/workspaces/"+httpTestWorkspaceID, strings.NewReader(`{"name":"Engenharia","description":"Base técnica"}`))
+	reqPatch.Header.Set(HeaderUserID, httpTestUserID)
+	recPatch := httptest.NewRecorder()
+	router.ServeHTTP(recPatch, reqPatch)
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("esperava 200 em PATCH workspace, obtido %d: %s", recPatch.Code, recPatch.Body.String())
+	}
+
+	// DELETE /api/v1/workspaces/{id} -> 204 No Content
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/"+httpTestWorkspaceID, nil)
+	reqDel.Header.Set(HeaderUserID, httpTestUserID)
+	recDel := httptest.NewRecorder()
+	router.ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("esperava 204 em DELETE workspace, obtido %d: %s", recDel.Code, recDel.Body.String())
+	}
+
+	// DELETE último workspace -> 409 Conflict
+	reqConflict := httptest.NewRequest(http.MethodDelete, "/api/v1/workspaces/99999999-9999-4999-8999-999999999999", nil)
+	reqConflict.Header.Set(HeaderUserID, httpTestUserID)
+	recConflict := httptest.NewRecorder()
+	router.ServeHTTP(recConflict, reqConflict)
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("esperava 409 em DELETE último workspace, obtido %d", recConflict.Code)
 	}
 }
