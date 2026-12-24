@@ -12,6 +12,7 @@ STATUS_PROCESSING = "processando"
 STATUS_COMPLETED = "concluído"
 STATUS_COMPLETED_WITH_ERRORS = "concluído_com_erros"
 STATUS_ERROR = "erro"
+STATUS_CANCELLED = "cancelado"
 
 
 class PermanentParseError(Exception):

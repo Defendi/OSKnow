@@ -132,13 +132,15 @@ export interface AdminPanelModalProps {
   currentUserId: string;
   state: AdminPanelState;
   onClose: () => void;
+  onOpenImports?: () => void;
   onOpenOps?: () => void;
   onLoadTab: (tab: AdminPanelTab) => Promise<void>;
   onRender: () => void;
 }
 
 export function buildAdminPanelModal(props: AdminPanelModalProps): HTMLElement {
-  const { api, currentUserId, state, onClose, onOpenOps, onLoadTab, onRender } = props;
+  const { api, currentUserId, state, onClose, onOpenImports, onOpenOps, onLoadTab, onRender } =
+    props;
 
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
@@ -174,6 +176,16 @@ export function buildAdminPanelModal(props: AdminPanelModalProps): HTMLElement {
   const headerActions = document.createElement('div');
   headerActions.style.display = 'flex';
   headerActions.style.gap = '0.4rem';
+
+  if (onOpenImports) {
+    const importsBtn = document.createElement('button');
+    importsBtn.type = 'button';
+    importsBtn.className = 'btn btn-secondary btn-sm';
+    importsBtn.setAttribute('data-testid', 'admin-open-imports-btn');
+    importsBtn.textContent = 'Importações';
+    importsBtn.addEventListener('click', onOpenImports);
+    headerActions.appendChild(importsBtn);
+  }
 
   if (onOpenOps) {
     const opsBtn = document.createElement('button');

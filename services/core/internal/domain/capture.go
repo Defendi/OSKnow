@@ -12,6 +12,7 @@ const (
 	ImportStatusCompleted        = "concluído"
 	ImportStatusCompletedPartial = "concluído_com_erros"
 	ImportStatusError            = "erro"
+	ImportStatusCancelled        = "cancelado"
 )
 
 var supportedImportExtensions = map[string]struct{}{
@@ -96,6 +97,21 @@ type BatchImportResult struct {
 type RetryJobResult struct {
 	Job      ImportJob `json:"job"`
 	Requeued bool      `json:"requeued"`
+}
+
+// ImportCleanupRequest define o payload interno para remoção de artefatos de importação.
+type ImportCleanupRequest struct {
+	WorkspaceID    string `json:"workspace_id"`
+	JobID          string `json:"job_id"`
+	StorageKey     string `json:"storage_key"`
+	DocumentID     string `json:"document_id,omitempty"`
+	DeleteDocument bool   `json:"delete_document"`
+}
+
+// ImportCleanupResult informa os artefatos removidos durante a limpeza interna.
+type ImportCleanupResult struct {
+	StorageDeleted  bool `json:"storage_deleted"`
+	DocumentDeleted bool `json:"document_deleted"`
 }
 
 // ClipperCaptureParams define os parâmetros de persistência transacional de uma captura web.

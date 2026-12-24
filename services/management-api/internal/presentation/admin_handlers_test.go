@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,10 +19,14 @@ const (
 	hdlUserID  = "22222222-2222-4222-8222-222222222222"
 	hdlWSID    = "33333333-3333-4333-8333-333333333333"
 	hdlConnID  = "44444444-4444-4444-8444-444444444444"
+	hdlJobID   = "77777777-7777-4777-8777-777777777777"
+	hdlBatchID = "88888888-8888-4888-8888-888888888888"
+	hdlDocID   = "99999999-9999-4999-8999-999999999999"
 )
 
 type mockAdminRepo struct {
 	workspace *domain.AdminWorkspace
+	importJob *domain.AdminImportJob
 }
 
 func (m *mockAdminRepo) ListUsers(_ context.Context, _ domain.ListUsersFilter) (*domain.AdminUserList, error) {
@@ -186,6 +191,85 @@ func (m *mockAdminRepo) ListWebhookDeliveries(_ context.Context, webhookID strin
 	}, nil
 }
 
+func (m *mockAdminRepo) ListAdminImports(_ context.Context, _ domain.ListAdminImportsFilter) (*domain.AdminImportList, error) {
+	docID := hdlDocID
+	now := time.Now().UTC()
+	return &domain.AdminImportList{
+		Imports: []domain.AdminImportJob{
+			{
+				ID:            hdlJobID,
+				BatchID:       hdlBatchID,
+				WorkspaceID:   hdlWSID,
+				WorkspaceName: "Workspace Engenharia",
+				NotebookID:    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+				NotebookName:  "Documentação Técnica",
+				OwnerID:       hdlUserID,
+				OwnerName:     "Maria Silva",
+				OwnerEmail:    "maria@empresa.com",
+				DocumentID:    &docID,
+				Filename:      "Arquitetura_2026.pdf",
+				Extension:     ".pdf",
+				SizeBytes:     184320,
+				StorageKey:    hdlWSID + "/raw/arquitetura.pdf",
+				Status:        domain.ImportStatusCompleted,
+				Attempts:      1,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			},
+		},
+		Total: 1,
+	}, nil
+}
+
+func (m *mockAdminRepo) GetAdminImportJob(_ context.Context, _ string) (*domain.AdminImportJob, error) {
+	if m.importJob != nil {
+		return m.importJob, nil
+	}
+	docID := hdlDocID
+	return &domain.AdminImportJob{
+		ID:          hdlJobID,
+		BatchID:     hdlBatchID,
+		WorkspaceID: hdlWSID,
+		OwnerID:     hdlUserID,
+		DocumentID:  &docID,
+		Filename:    "Arquitetura_2026.pdf",
+		StorageKey:  hdlWSID + "/raw/arquitetura.pdf",
+		Status:      domain.ImportStatusPending,
+	}, nil
+}
+
+func (m *mockAdminRepo) CancelAdminImportJob(_ context.Context, jobID string) (*domain.CancelAdminImportResult, error) {
+	return &domain.CancelAdminImportResult{
+		Job: domain.AdminImportJob{
+			ID:           jobID,
+			BatchID:      hdlBatchID,
+			WorkspaceID:  hdlWSID,
+			OwnerID:      hdlUserID,
+			Filename:     "Arquitetura_2026.pdf",
+			Status:       domain.ImportStatusCancelled,
+			ErrorMessage: domain.ImportCancelledByAdminMsg,
+		},
+		BatchStatus: domain.ImportStatusCancelled,
+	}, nil
+}
+
+func (m *mockAdminRepo) DeleteAdminImportJob(_ context.Context, _ string) error {
+	return nil
+}
+
+type mockCoreCleanupClient struct {
+	storageDeleted  bool
+	documentDeleted bool
+	err             error
+}
+
+func (c *mockCoreCleanupClient) CleanupImportArtifacts(_ context.Context, _, _, _, _, _, _ string, deleteDocument bool) (bool, bool, error) {
+	if c.err != nil {
+		return false, false, c.err
+	}
+	return c.storageDeleted, c.documentDeleted && deleteDocument, nil
+}
+
 func TestAdminHandlers_RBACAndAllFiveModules(t *testing.T) {
 	adminSvc := application.NewAdminService(&mockAdminRepo{}, nil)
 	router := NewRouter(nil, nil, OpsRouterConfig{
@@ -315,5 +399,126 @@ func TestAdminHandlers_RBACAndAllFiveModules(t *testing.T) {
 	router.ServeHTTP(recUsab, reqUsab)
 	if recUsab.Code != http.StatusOK {
 		t.Fatalf("GET usability falhou: %d %s", recUsab.Code, recUsab.Body.String())
+	}
+}
+
+func TestAdminHandlersImports(t *testing.T) {
+	repo := &mockAdminRepo{}
+	cleanup := &mockCoreCleanupClient{storageDeleted: true, documentDeleted: true}
+	adminSvc := application.NewAdminService(repo, nil).WithCoreCleanupClient(cleanup)
+	router := NewRouter(nil, nil, OpsRouterConfig{
+		AdminService: adminSvc,
+		AdminChecker: &stubAdminChecker{adminUserID: hdlAdminID},
+	})
+
+	// 1. Não autenticado (401) e não-admin (403)
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/v1/admin/imports", nil)
+	recUnauth := httptest.NewRecorder()
+	router.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("esperava 401 sem X-User-ID, obteve %d", recUnauth.Code)
+	}
+
+	reqForbidden := httptest.NewRequest(http.MethodGet, "/api/v1/admin/imports", nil)
+	reqForbidden.Header.Set("X-User-ID", hdlUserID)
+	recForbidden := httptest.NewRecorder()
+	router.ServeHTTP(recForbidden, reqForbidden)
+	if recForbidden.Code != http.StatusForbidden {
+		t.Fatalf("esperava 403 para usuário comum, obteve %d", recForbidden.Code)
+	}
+
+	// 2. GET /api/v1/admin/imports retorna lista com dono e sem storage_key
+	reqList := httptest.NewRequest(http.MethodGet, "/api/v1/admin/imports?status=concluído&limit=20&offset=0", nil)
+	reqList.Header.Set("X-User-ID", hdlAdminID)
+	recList := httptest.NewRecorder()
+	router.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/admin/imports falhou: %d %s", recList.Code, recList.Body.String())
+	}
+	var listPayload struct {
+		Imports []map[string]any `json:"imports"`
+		Total   int              `json:"total"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listPayload); err != nil {
+		t.Fatalf("JSON inválido: %v", err)
+	}
+	if listPayload.Total != 1 || len(listPayload.Imports) != 1 {
+		t.Fatalf("esperava 1 importação, obteve %+v", listPayload)
+	}
+	if listPayload.Imports[0]["owner_name"] != "Maria Silva" || listPayload.Imports[0]["owner_email"] != "maria@empresa.com" {
+		t.Fatalf("campos de dono ausentes: %+v", listPayload.Imports[0])
+	}
+	if _, exposed := listPayload.Imports[0]["storage_key"]; exposed {
+		t.Fatal("storage_key não deve ser exposto na resposta JSON")
+	}
+
+	// 3. POST /api/v1/admin/imports/{jobID}/cancel (pendente -> 200; concluído -> 409)
+	repo.importJob = &domain.AdminImportJob{ID: hdlJobID, BatchID: hdlBatchID, WorkspaceID: hdlWSID, Status: domain.ImportStatusPending}
+	reqCancel := httptest.NewRequest(http.MethodPost, "/api/v1/admin/imports/"+hdlJobID+"/cancel", nil)
+	reqCancel.Header.Set("X-User-ID", hdlAdminID)
+	recCancel := httptest.NewRecorder()
+	router.ServeHTTP(recCancel, reqCancel)
+	if recCancel.Code != http.StatusOK {
+		t.Fatalf("POST cancel falhou: %d %s", recCancel.Code, recCancel.Body.String())
+	}
+
+	repo.importJob = &domain.AdminImportJob{ID: hdlJobID, Status: domain.ImportStatusCompleted}
+	reqCancelConflict := httptest.NewRequest(http.MethodPost, "/api/v1/admin/imports/"+hdlJobID+"/cancel", nil)
+	reqCancelConflict.Header.Set("X-User-ID", hdlAdminID)
+	recCancelConflict := httptest.NewRecorder()
+	router.ServeHTTP(recCancelConflict, reqCancelConflict)
+	if recCancelConflict.Code != http.StatusConflict {
+		t.Fatalf("esperava 409 ao cancelar job concluído, obteve %d", recCancelConflict.Code)
+	}
+
+	// 4. DELETE /api/v1/admin/imports/{jobID} com booleano inválido (400), processando (409), sucesso (200) e falha core (502)
+	reqBadBool := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/imports/"+hdlJobID+"?delete_document=talvez", nil)
+	reqBadBool.Header.Set("X-User-ID", hdlAdminID)
+	recBadBool := httptest.NewRecorder()
+	router.ServeHTTP(recBadBool, reqBadBool)
+	if recBadBool.Code != http.StatusBadRequest {
+		t.Fatalf("esperava 400 para delete_document inválido, obteve %d", recBadBool.Code)
+	}
+
+	repo.importJob = &domain.AdminImportJob{ID: hdlJobID, Status: domain.ImportStatusProcessing}
+	reqDelProc := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/imports/"+hdlJobID, nil)
+	reqDelProc.Header.Set("X-User-ID", hdlAdminID)
+	recDelProc := httptest.NewRecorder()
+	router.ServeHTTP(recDelProc, reqDelProc)
+	if recDelProc.Code != http.StatusConflict {
+		t.Fatalf("esperava 409 ao excluir job processando, obteve %d", recDelProc.Code)
+	}
+
+	docID := hdlDocID
+	repo.importJob = &domain.AdminImportJob{
+		ID:          hdlJobID,
+		BatchID:     hdlBatchID,
+		WorkspaceID: hdlWSID,
+		DocumentID:  &docID,
+		StorageKey:  hdlWSID + "/raw/arquitetura.pdf",
+		Status:      domain.ImportStatusCompleted,
+	}
+	reqDelOK := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/imports/"+hdlJobID+"?delete_document=true", nil)
+	reqDelOK.Header.Set("X-User-ID", hdlAdminID)
+	recDelOK := httptest.NewRecorder()
+	router.ServeHTTP(recDelOK, reqDelOK)
+	if recDelOK.Code != http.StatusOK {
+		t.Fatalf("DELETE import falhou: %d %s", recDelOK.Code, recDelOK.Body.String())
+	}
+	var delRes domain.DeleteAdminImportResult
+	if err := json.Unmarshal(recDelOK.Body.Bytes(), &delRes); err != nil {
+		t.Fatalf("JSON inválido na exclusão: %v", err)
+	}
+	if !delRes.Deleted || !delRes.StorageDeleted || !delRes.DocumentDeleted || delRes.JobID != hdlJobID {
+		t.Fatalf("resposta de exclusão inesperada: %+v", delRes)
+	}
+
+	cleanup.err = errors.New("core fora do ar")
+	reqDel502 := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/imports/"+hdlJobID+"?delete_document=false", nil)
+	reqDel502.Header.Set("X-User-ID", hdlAdminID)
+	recDel502 := httptest.NewRecorder()
+	router.ServeHTTP(recDel502, reqDel502)
+	if recDel502.Code != http.StatusBadGateway {
+		t.Fatalf("esperava 502 quando core falha, obteve %d %s", recDel502.Code, recDel502.Body.String())
 	}
 }

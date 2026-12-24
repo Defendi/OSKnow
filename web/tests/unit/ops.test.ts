@@ -1,3 +1,4 @@
+import { OpsQueueStatusSchema } from '@/domain/models';
 import { ApiClient } from '@/infrastructure/api-client';
 import { renderBackofficeView } from '@/presentation/backoffice-view';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,8 +59,8 @@ describe('Observabilidade e Gerenciamento de DLQ (Backoffice)', () => {
             },
           ],
           queues: [
-            { name: 'ingestion.jobs', messages: 0, consumers: 2, dlq: false },
-            { name: 'ingestion.dlq', messages: 3, consumers: 0, dlq: true },
+            { name: 'ingestion.jobs', messages: 0, consumers: 2, is_dlq: false },
+            { name: 'ingestion.dlq', messages: 3, consumers: 0, is_dlq: true },
           ],
         });
       }
@@ -134,6 +135,14 @@ describe('Observabilidade e Gerenciamento de DLQ (Backoffice)', () => {
       expect(modal?.textContent).toContain('gateway');
       expect(modal?.textContent).toContain('12.4 ms');
       expect(modal?.textContent).toContain('ingestion.dlq');
+      expect(modal?.textContent).toContain('DLQ');
+      expect(modal?.textContent).toContain('Principal');
+      expect(modal?.querySelector('[data-testid="inspect-dlq-ingestion.dlq"]')?.textContent).toBe(
+        'Inspecionar DLQ',
+      );
+      expect(modal?.querySelector('[data-testid="reprocess-dlq-ingestion.dlq"]')?.textContent).toBe(
+        'Reprocessar DLQ',
+      );
     });
 
     container
@@ -220,5 +229,30 @@ describe('Observabilidade e Gerenciamento de DLQ (Backoffice)', () => {
 
     expect(container.querySelector('[data-testid="ctx-menu-observability"]')).toBeNull();
     expect(container.querySelector('[data-testid="open-ops-modal"]')).toBeNull();
+  });
+
+  it('normaliza is_dlq e fallback legado dlq no OpsQueueStatusSchema', () => {
+    const canonical = OpsQueueStatusSchema.parse({
+      name: 'osknow.ingestion.dlq',
+      messages: 2,
+      consumers: 0,
+      is_dlq: true,
+    });
+    expect(canonical.is_dlq).toBe(true);
+
+    const legacy = OpsQueueStatusSchema.parse({
+      name: 'osknow.ingestion.dlq',
+      messages: 1,
+      consumers: 0,
+      dlq: true,
+    });
+    expect(legacy.is_dlq).toBe(true);
+
+    const standard = OpsQueueStatusSchema.parse({
+      name: 'osknow.ingestion.jobs',
+    });
+    expect(standard.is_dlq).toBe(false);
+    expect(standard.messages).toBe(0);
+    expect(standard.consumers).toBe(0);
   });
 });

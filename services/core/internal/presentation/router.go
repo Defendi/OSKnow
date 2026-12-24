@@ -12,17 +12,18 @@ import (
 
 // RouterHandlers agrupa os handlers de domínio registrados no roteador do core.
 type RouterHandlers struct {
-	Workspace      *WorkspaceHandler
-	Knowledge      *KnowledgeHandler
-	Document       *DocumentHandler
-	Capture        *CaptureHandler
-	Library        *LibraryHandler
-	Quota          *QuotaHandler
-	Template       *TemplateHandler
-	Productivity   *ProductivityHandler
-	Portability    *PortabilityHandler
-	Ecosystem      *EcosystemHandler
-	AuditPublisher audit.Publisher
+	Workspace       *WorkspaceHandler
+	Knowledge       *KnowledgeHandler
+	Document        *DocumentHandler
+	Capture         *CaptureHandler
+	Library         *LibraryHandler
+	Quota           *QuotaHandler
+	Template        *TemplateHandler
+	Productivity    *ProductivityHandler
+	Portability     *PortabilityHandler
+	Ecosystem       *EcosystemHandler
+	InternalImports *InternalImportsHandler
+	AuditPublisher  audit.Publisher
 }
 
 // NewRouter configura as rotas HTTP do serviço core.
@@ -31,6 +32,11 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
 	rootMux.HandleFunc("/metrics", reg.Handler())
+
+	// Rotas internas de serviço-para-serviço (fora de /api/, não expostas no gateway).
+	if handlers.InternalImports != nil {
+		rootMux.HandleFunc("POST /internal/imports/cleanup", handlers.InternalImports.CleanupImport)
+	}
 
 	// Rotas públicas de compartilhamento somente-leitura (fora de RequireUserContext).
 	if handlers.Portability != nil {

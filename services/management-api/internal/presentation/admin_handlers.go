@@ -444,6 +444,86 @@ func (h *AdminHandler) ListWebhookDeliveries(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"deliveries": deliveries})
 }
 
+// ListImports processa GET /api/v1/admin/imports.
+func (h *AdminHandler) ListImports(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "parâmetro limit inválido")
+			return
+		}
+		if v > 200 {
+			v = 200
+		}
+		limit = v
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			writeJSONError(w, http.StatusBadRequest, "parâmetro offset inválido")
+			return
+		}
+		offset = v
+	}
+
+	res, err := h.service.ListImports(r.Context(), domain.ListAdminImportsFilter{
+		WorkspaceID: q.Get("workspace_id"),
+		Status:      q.Get("status"),
+		Query:       q.Get("q"),
+		Limit:       limit,
+		Offset:      offset,
+	})
+	if err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// CancelImport processa POST /api/v1/admin/imports/{jobID}/cancel.
+func (h *AdminHandler) CancelImport(w http.ResponseWriter, r *http.Request) {
+	jobID := r.PathValue("jobID")
+	actorID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+	corrID := strings.TrimSpace(r.Header.Get("X-Correlation-ID"))
+
+	res, err := h.service.CancelImport(r.Context(), actorID, corrID, jobID)
+	if err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// DeleteImport processa DELETE /api/v1/admin/imports/{jobID}?delete_document=true|false.
+func (h *AdminHandler) DeleteImport(w http.ResponseWriter, r *http.Request) {
+	jobID := r.PathValue("jobID")
+	deleteDocument := false
+	if raw := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("delete_document"))); raw != "" {
+		switch raw {
+		case "true":
+			deleteDocument = true
+		case "false":
+			deleteDocument = false
+		default:
+			writeJSONError(w, http.StatusBadRequest, "parâmetro delete_document inválido")
+			return
+		}
+	}
+
+	actorID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+	corrID := strings.TrimSpace(r.Header.Get("X-Correlation-ID"))
+
+	res, err := h.service.DeleteImport(r.Context(), actorID, corrID, jobID, deleteDocument)
+	if err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func decodeAdminJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminJSONBytes)
 	defer func() { _ = r.Body.Close() }()
@@ -468,6 +548,8 @@ func handleAdminError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrLastWorkspaceAdmin), errors.Is(err, domain.ErrConflict):
 		writeJSONError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrUpstream):
+		writeJSONError(w, http.StatusBadGateway, err.Error())
 	default:
 		writeJSONError(w, http.StatusInternalServerError, "erro interno ao processar requisição administrativa")
 	}

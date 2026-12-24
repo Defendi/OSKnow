@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import unicodedata
 import zipfile
 
 import pytest
@@ -12,10 +13,17 @@ from pypdf import PdfWriter
 
 from src.models import PermanentParseError
 from src.parsers import parse_document
+from src.parsers import pdf as pdf_parser
+from src.parsers.pdf import (
+    assess_text_quality,
+    extract_text_with_pymupdf,
+    parse_pdf,
+    sanitize_pdf_text,
+)
 
 
-def _build_minimal_pdf(text: str) -> bytes:
-    """Gera um PDF válido mínimo com texto legível sem dependências externas."""
+def _build_minimal_pdf(text: str, title: str | None = None) -> bytes:
+    """Gera um PDF válido mínimo com texto legível e metadado de título opcional."""
     stream_content = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
     objects = [
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
@@ -31,6 +39,11 @@ def _build_minimal_pdf(text: str) -> bytes:
         ),
         b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
     ]
+    info_ref = ""
+    if title is not None:
+        escaped_title = title.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        objects.append(f"6 0 obj\n<< /Title ({escaped_title}) >>\nendobj\n".encode("latin-1"))
+        info_ref = " /Info 6 0 R"
     buf = io.BytesIO()
     buf.write(b"%PDF-1.4\n")
     offsets: list[int] = []
@@ -43,7 +56,8 @@ def _build_minimal_pdf(text: str) -> bytes:
         buf.write(f"{offset:010d} 00000 n \n".encode("latin-1"))
     buf.write(
         (
-            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R{info_ref} >>\n"
+            f"startxref\n{xref_pos}\n%%EOF\n"
         ).encode("latin-1")
     )
     return buf.getvalue()
@@ -131,6 +145,174 @@ def test_parse_pdf_valid_encrypted_and_corrupted() -> None:
 
     with pytest.raises(PermanentParseError, match="corrompido"):
         parse_document(b"%PDF-1.4\ncorrupted-bytes", "broken.pdf", ".pdf")
+
+
+def test_parse_pdf_prioritizes_filename_stem_over_metadata_title() -> None:
+    pdf_bytes = _build_minimal_pdf("Conteudo de contrato", title="Metadata Interno")
+
+    docs = parse_pdf(pdf_bytes, "Contrato_Final.pdf")
+    assert len(docs) == 1
+    assert docs[0].title == "Contrato_Final"
+    assert docs[0].origin == "import:pdf"
+    assert "Conteudo de contrato" in docs[0].content
+
+    nfd_filename = "Relato\u0301rio_2026.pdf"
+    docs_nfd = parse_pdf(pdf_bytes, nfd_filename)
+    assert docs_nfd[0].title == "Relatório_2026"
+    assert unicodedata.is_normalized("NFC", docs_nfd[0].title)
+
+
+def test_parse_pdf_falls_back_to_metadata_when_filename_stem_empty() -> None:
+    pdf_with_meta = _build_minimal_pdf("Texto do guia", title="Titulo Metadado")
+    docs_dot = parse_pdf(pdf_with_meta, ".pdf")
+    assert docs_dot[0].title == "Titulo Metadado"
+
+    docs_spaces = parse_pdf(pdf_with_meta, "   .pdf")
+    assert docs_spaces[0].title == "Titulo Metadado"
+
+    pdf_without_meta = _build_minimal_pdf("Texto sem metadado")
+    docs_default = parse_pdf(pdf_without_meta, ".pdf")
+    assert docs_default[0].title == "Documento PDF"
+
+    pdf_corrupted_meta = _build_minimal_pdf("Texto valido", title="\x01\x02\x03\x04\x05")
+    docs_corrupted = parse_pdf(pdf_corrupted_meta, ".pdf")
+    assert docs_corrupted[0].title == "Documento PDF"
+
+
+def test_sanitize_pdf_text_removes_control_chars_and_normalizes_nfc() -> None:
+    raw = "Aten\u00e7a\u0303o\x00\x07\x0b\x0c\x1f\x7f:\r\n\tLinha 1\rLinha 2\nFim"
+    cleaned = sanitize_pdf_text(raw)
+
+    assert cleaned == "Atenção:\n\tLinha 1\nLinha 2\nFim"
+    assert unicodedata.is_normalized("NFC", cleaned)
+    for forbidden in ("\x00", "\x07", "\x0b", "\x0c", "\x1f", "\x7f", "\r"):
+        assert forbidden not in cleaned
+    assert "\n" in cleaned
+    assert "\t" in cleaned
+
+
+def test_assess_text_quality_detects_corrupted_cmap_output() -> None:
+    # 1. Alta taxa de caracteres de controle (> 10%)
+    control_heavy = "Texto" + ("\x01\x02\x03" * 20)
+    control_report = assess_text_quality(control_heavy)
+    assert control_report.is_corrupted is True
+    assert control_report.control_ratio > 0.10
+
+    # 2. Alta taxa de replacement / PUA (> 15%)
+    garbled_heavy = "abcde" + ("\ufffd\ue001\uf002" * 10)
+    garbled_report = assess_text_quality(garbled_heavy)
+    assert garbled_report.is_corrupted is True
+    assert garbled_report.garbled_ratio > 0.15
+
+    # 3. Baixa legibilidade (>= 40 chars não-espaço e < 55% legíveis)
+    low_readable = "Texto " + ("±§¶¤¥¦©®™†‡•◊♠♣♥♦" * 4)
+    low_readable_report = assess_text_quality(low_readable)
+    assert low_readable_report.is_corrupted is True
+    assert low_readable_report.readable_ratio < 0.55
+
+    # 4. Shift +1 ASCII / ausência anômala de espaços (>= 60 chars, espaços < 3%)
+    shifted_ascii = (
+        "P!sfmbupsjp!bovbm!ef!wfoebt!ep!qfsjpep!nptusb!dsftdjnfoUp!dpotjtufouf!ob!pqfsbdbp"
+    )
+    shift_report = assess_text_quality(shifted_ascii)
+    assert shift_report.is_corrupted is True
+
+    # 5. Alta proporção de símbolos colados a letras (> 8% mesmo com espaços)
+    symbol_glued = (
+        "a#b$c%d a!e^f&g h*i~j|k l\\m<n>o p{q}r#s t$u%v!w x^y&z*a b~c|d\\e f<g>h{i}j#k"
+    )
+    symbol_report = assess_text_quality(symbol_glued)
+    assert symbol_report.is_corrupted is True
+
+    # 6. Texto bruto >= 50 chars mas < 15 caracteres úteis após sanitização
+    mostly_whitespace_and_ctrl = "OK" + ("\x00\x01 " * 25)
+    sparse_report = assess_text_quality(mostly_whitespace_and_ctrl)
+    assert sparse_report.is_corrupted is True
+
+    # 7. Texto português acentuado normal com controle esparso (<= 10%) deve ser aprovado
+    normal_pt = (
+        "Relatório anual de operação (2026): atenção às metas, indicadores de qualidade,\n"
+        "\tprocedimentos técnicos e conformidade regulatória da plataforma OSKnow.\x00"
+    )
+    normal_report = assess_text_quality(normal_pt)
+    assert normal_report.is_corrupted is False
+    assert normal_report.control_ratio <= 0.10
+
+
+def test_parse_pdf_falls_back_to_pymupdf_when_pypdf_returns_garbled_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf_bytes = _build_minimal_pdf("Texto recuperado pelo PyMuPDF com sucesso.")
+
+    monkeypatch.setattr(
+        pdf_parser,
+        "_extract_text_with_pypdf",
+        lambda _reader: "\ufffd\ue001\x01\x02" * 20,
+    )
+
+    docs = parse_pdf(pdf_bytes, "Relatorio_Illustrator.pdf")
+    assert len(docs) == 1
+    assert docs[0].title == "Relatorio_Illustrator"
+    assert "Texto recuperado pelo PyMuPDF com sucesso." in docs[0].content
+
+    direct_pymupdf = extract_text_with_pymupdf(pdf_bytes)
+    assert "Texto recuperado pelo PyMuPDF com sucesso." in direct_pymupdf
+
+
+def test_parse_pdf_raises_diagnostic_error_when_all_extractors_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf_bytes = _build_minimal_pdf("Placeholder")
+
+    monkeypatch.setattr(
+        pdf_parser,
+        "_extract_text_with_pypdf",
+        lambda _reader: "\ufffd\x01\x02\ue010" * 25,
+    )
+    monkeypatch.setattr(
+        pdf_parser,
+        "extract_text_with_pymupdf",
+        lambda _raw: "",
+    )
+
+    with pytest.raises(PermanentParseError, match=r"escaneado.*Unicode/CMap"):
+        parse_pdf(pdf_bytes, "scan_sem_ocr.pdf")
+
+    def _boom(_raw: bytes) -> str:
+        raise RuntimeError("erro interno sensivel do mupdf")
+
+    monkeypatch.setattr(pdf_parser, "extract_text_with_pymupdf", _boom)
+    with pytest.raises(PermanentParseError) as exc_info:
+        parse_pdf(pdf_bytes, "scan_erro_fallback.pdf")
+    assert "erro interno sensivel" not in str(exc_info.value)
+    assert "Unicode/CMap" in str(exc_info.value)
+
+
+def test_parse_pdf_uses_ocr_provider_when_supplied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf_bytes = _build_minimal_pdf("Placeholder")
+
+    monkeypatch.setattr(pdf_parser, "_extract_text_with_pypdf", lambda _reader: "")
+    monkeypatch.setattr(pdf_parser, "extract_text_with_pymupdf", lambda _raw: "")
+
+    class _FakeOcrProvider:
+        def extract_text(self, raw_bytes: bytes, filename: str) -> str:
+            assert raw_bytes == pdf_bytes
+            assert filename == "scan.pdf"
+            return "Conte\u00fado extra\u00eddo via OCR\x00\r\nSegunda linha."
+
+    docs = parse_pdf(pdf_bytes, "scan.pdf", ocr_provider=_FakeOcrProvider())
+    assert len(docs) == 1
+    assert docs[0].title == "scan"
+    assert docs[0].content == "Conteúdo extraído via OCR\nSegunda linha."
+
+    class _CorruptedOcrProvider:
+        def extract_text(self, raw_bytes: bytes, filename: str) -> str:
+            return "\ufffd" * 30
+
+    with pytest.raises(PermanentParseError, match="Unicode/CMap"):
+        parse_pdf(pdf_bytes, "scan.pdf", ocr_provider=_CorruptedOcrProvider())
 
 
 def test_parse_docx_valid_and_blocks_zip_bomb() -> None:

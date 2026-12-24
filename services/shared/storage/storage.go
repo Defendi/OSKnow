@@ -33,3 +33,10 @@ type StorageAdapter interface {
 	Get(ctx context.Context, storageKey string) (io.ReadCloser, StoredObjectMeta, error)
 	Exists(ctx context.Context, storageKey string) (bool, error)
 }
+
+// DeletableStorageAdapter estende StorageAdapter com operações idempotentes de remoção.
+type DeletableStorageAdapter interface {
+	StorageAdapter
+	Delete(ctx context.Context, storageKey string) error
+	DeletePrefix(ctx context.Context, prefix string) error
+}

@@ -38,6 +38,7 @@ class Settings(BaseModel):
     health_port: int = Field(default=8084, ge=1, le=65535)
     log_level: str = Field(default="INFO")
     otel_exporter_otlp_endpoint: str = Field(default="")
+    pdf_ocr_enabled: bool = Field(default=False)
 
     @field_validator(
         "database_url",
@@ -117,4 +118,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         health_port=int(source.get("HEALTH_PORT", "8084")),
         log_level=source.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         otel_exporter_otlp_endpoint=source.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip(),
+        pdf_ocr_enabled=source.get("PDF_OCR_ENABLED", "").strip().lower() in {"true", "1"},
     )

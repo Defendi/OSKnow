@@ -39,3 +39,8 @@ type DocumentRepository interface {
 	ListDocumentVersions(ctx context.Context, workspaceID, documentID string) ([]DocumentVersion, error)
 	GetDocumentVersion(ctx context.Context, workspaceID, documentID string, versionNumber int) (*DocumentVersion, error)
 }
+
+// DocumentHardDeleter define a exclusão definitiva de documentos (usada em limpezas administrativas).
+type DocumentHardDeleter interface {
+	HardDeleteDocument(ctx context.Context, workspaceID, documentID string) (bool, error)
+}

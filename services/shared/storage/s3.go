@@ -57,3 +57,19 @@ func (a *S3StorageAdapter) Exists(ctx context.Context, _ string) (bool, error) {
 	}
 	return false, errors.New("driver S3 requer cliente S3 habilitado no ambiente")
 }
+
+func (a *S3StorageAdapter) Delete(ctx context.Context, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New("driver S3 requer cliente S3 habilitado no ambiente")
+}
+
+func (a *S3StorageAdapter) DeletePrefix(ctx context.Context, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New("driver S3 requer cliente S3 habilitado no ambiente")
+}
+
+var _ DeletableStorageAdapter = (*S3StorageAdapter)(nil)

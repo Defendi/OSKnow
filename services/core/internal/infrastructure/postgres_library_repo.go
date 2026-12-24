@@ -41,10 +41,12 @@ func (r *PostgresLibraryRepository) MoveDocuments(ctx context.Context, workspace
 			UPDATE documents
 			SET notebook_id = $1, updated_at = now()
 			WHERE id = $2 AND workspace_id = $3 AND deleted_at IS NULL
-			RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text, created_at, updated_at
+			RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text,
+			          EXISTS (SELECT 1 FROM import_jobs ij WHERE ij.workspace_id = documents.workspace_id AND ij.document_id = documents.id),
+			          created_at, updated_at
 		`, targetNotebookID, docID, workspaceID).Scan(
 			&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
-			&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
+			&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.HasOriginal, &d.CreatedAt, &d.UpdatedAt,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -124,10 +126,12 @@ func (r *PostgresLibraryRepository) RestoreDocumentVersion(ctx context.Context, 
 		UPDATE documents
 		SET title = $1, current_version = $2, updated_at = now()
 		WHERE id = $3 AND workspace_id = $4 AND deleted_at IS NULL
-		RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text, created_at, updated_at
+		RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text,
+		          EXISTS (SELECT 1 FROM import_jobs ij WHERE ij.workspace_id = documents.workspace_id AND ij.document_id = documents.id),
+		          created_at, updated_at
 	`, targetTitle, nextVersion, documentID, workspaceID).Scan(
 		&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
-		&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
+		&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.HasOriginal, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("erro ao atualizar documento restaurado: %w", err)

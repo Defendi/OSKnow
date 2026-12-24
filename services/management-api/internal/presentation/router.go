@@ -106,6 +106,11 @@ func NewRouter(checks map[string]health.DependencyCheck, aggregator *application
 		mux.Handle("PATCH /api/v1/admin/webhooks/{webhookID}", guard(h.UpdateWebhook))
 		mux.Handle("DELETE /api/v1/admin/webhooks/{webhookID}", guard(h.DeleteWebhook))
 		mux.Handle("GET /api/v1/admin/webhooks/{webhookID}/deliveries", guard(h.ListWebhookDeliveries))
+
+		// Módulo 7: Importações Globais
+		mux.Handle("GET /api/v1/admin/imports", guard(h.ListImports))
+		mux.Handle("POST /api/v1/admin/imports/{jobID}/cancel", guard(h.CancelImport))
+		mux.Handle("DELETE /api/v1/admin/imports/{jobID}", guard(h.DeleteImport))
 	}
 
 	return reg.Middleware(mux)

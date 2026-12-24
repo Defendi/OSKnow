@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -98,5 +100,89 @@ func TestStorageFactory_S3FailClosed(t *testing.T) {
 	})
 	if !errors.Is(err, ErrInvalidStorageConfig) {
 		t.Fatalf("esperava ErrInvalidStorageConfig para S3 sem credenciais, obtido %v", err)
+	}
+}
+
+func TestFilesystemStorageDeleteAndDeletePrefix(t *testing.T) {
+	root := t.TempDir()
+	adapter, err := NewFilesystemStorageAdapter(root)
+	if err != nil {
+		t.Fatalf("erro ao criar adapter: %v", err)
+	}
+
+	var deletable DeletableStorageAdapter = adapter
+	ctx := context.Background()
+	wsID := "11111111-1111-4111-8111-111111111111"
+	jobID := "22222222-2222-4222-8222-222222222222"
+
+	payload := []byte("arquivo-importado-original")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	obj, err := deletable.PutImmutable(ctx, wsID, "obj-del", hexSum, "application/pdf", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("erro no PutImmutable: %v", err)
+	}
+
+	exists, err := deletable.Exists(ctx, obj.StorageKey)
+	if err != nil || !exists {
+		t.Fatalf("esperava arquivo existente antes do Delete, exists=%v err=%v", exists, err)
+	}
+
+	if err := deletable.Delete(ctx, obj.StorageKey); err != nil {
+		t.Fatalf("erro ao remover objeto: %v", err)
+	}
+
+	exists, err = deletable.Exists(ctx, obj.StorageKey)
+	if err != nil || exists {
+		t.Fatalf("esperava arquivo removido após Delete, exists=%v err=%v", exists, err)
+	}
+
+	// Idempotência: remover novamente o mesmo objeto não deve falhar
+	if err := deletable.Delete(ctx, obj.StorageKey); err != nil {
+		t.Fatalf("esperava idempotência no segundo Delete, obtido %v", err)
+	}
+
+	// Cria diretório derivado {workspaceID}/processed/{jobID} com arquivos aninhados
+	processedDir := filepath.Join(root, wsID, "processed", jobID, "pages")
+	if err := os.MkdirAll(processedDir, 0o750); err != nil {
+		t.Fatalf("erro ao criar diretório derivado: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(processedDir, "page-1.md"), []byte("# pagina 1"), 0o600); err != nil {
+		t.Fatalf("erro ao criar arquivo derivado: %v", err)
+	}
+
+	prefix := wsID + "/processed/" + jobID
+	if err := deletable.DeletePrefix(ctx, prefix); err != nil {
+		t.Fatalf("erro ao remover prefixo derivado: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, wsID, "processed", jobID)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("esperava diretório derivado removido, statErr=%v", statErr)
+	}
+
+	// Idempotência em DeletePrefix (inclusive com barra final)
+	if err := deletable.DeletePrefix(ctx, prefix+"/"); err != nil {
+		t.Fatalf("esperava idempotência no DeletePrefix inexistente, obtido %v", err)
+	}
+
+	// Proteção anti-path-traversal e contra prefixos amplos demais
+	malicious := []string{
+		"",
+		"../etc/passwd",
+		wsID + "/originals/../../etc/passwd",
+		"/etc/passwd",
+		wsID,
+		wsID + "/originals",
+		wsID + "/processed",
+		wsID + "/other/" + jobID,
+		wsID + "/processed/a\\b",
+	}
+	for _, key := range malicious {
+		if err := deletable.Delete(ctx, key); !errors.Is(err, ErrInvalidStorageKey) {
+			t.Errorf("esperava ErrInvalidStorageKey em Delete(%q), obtido %v", key, err)
+		}
+		if err := deletable.DeletePrefix(ctx, key); !errors.Is(err, ErrInvalidStorageKey) {
+			t.Errorf("esperava ErrInvalidStorageKey em DeletePrefix(%q), obtido %v", key, err)
+		}
 	}
 }

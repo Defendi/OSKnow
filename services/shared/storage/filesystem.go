@@ -165,6 +165,45 @@ func (a *FilesystemStorageAdapter) Exists(ctx context.Context, storageKey string
 	return !info.IsDir(), nil
 }
 
+// Delete remove um objeto armazenado de forma idempotente validando estritamente contra path traversal.
+func (a *FilesystemStorageAdapter) Delete(ctx context.Context, storageKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fullPath, err := a.resolveSafePath(storageKey)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(fullPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return errors.New("falha ao remover objeto no storage")
+	}
+	return nil
+}
+
+// DeletePrefix remove recursivamente um diretório derivado (ex.: <workspaceID>/processed/<jobID>) de forma idempotente.
+func (a *FilesystemStorageAdapter) DeletePrefix(ctx context.Context, prefix string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	normalized := strings.TrimSuffix(strings.TrimSpace(prefix), "/")
+	fullPath, err := a.resolveSafePath(normalized)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(fullPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return errors.New("falha ao remover prefixo no storage")
+	}
+	return nil
+}
+
+var _ DeletableStorageAdapter = (*FilesystemStorageAdapter)(nil)
+
 func (a *FilesystemStorageAdapter) resolveSafePath(storageKey string) (string, error) {
 	if strings.ContainsRune(storageKey, '\x00') || strings.Contains(storageKey, "\\") {
 		return "", ErrInvalidStorageKey

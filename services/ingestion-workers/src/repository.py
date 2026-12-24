@@ -8,6 +8,7 @@ from typing import Any, Protocol
 import psycopg
 
 from src.models import (
+    STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_COMPLETED_WITH_ERRORS,
     STATUS_ERROR,
@@ -96,6 +97,8 @@ def _compute_batch_status(statuses: list[str]) -> str:
         return STATUS_COMPLETED
     if all(status == STATUS_ERROR for status in statuses):
         return STATUS_ERROR
+    if all(status == STATUS_CANCELLED for status in statuses):
+        return STATUS_CANCELLED
     return STATUS_COMPLETED_WITH_ERRORS
 
 
@@ -122,7 +125,7 @@ class PostgresImportJobRepository:
             current_attempts = int(row[1])
             batch_id = str(row[2])
 
-            if current_status == STATUS_COMPLETED:
+            if current_status in (STATUS_COMPLETED, STATUS_CANCELLED):
                 return False, current_attempts
 
             cur.execute(
@@ -153,9 +156,9 @@ class PostgresImportJobRepository:
                 """
                     UPDATE import_jobs
                     SET status = %s, error_message = '', updated_at = now()
-                    WHERE id = %s
+                    WHERE id = %s AND status != %s
                     """,
-                (STATUS_COMPLETED, job_id),
+                (STATUS_COMPLETED, job_id, STATUS_CANCELLED),
             )
             self._refresh_batch_status(cur, batch_id)
 
@@ -166,9 +169,9 @@ class PostgresImportJobRepository:
                 """
                     UPDATE import_jobs
                     SET status = %s, error_message = %s, updated_at = now()
-                    WHERE id = %s
+                    WHERE id = %s AND status != %s
                     """,
-                (STATUS_PENDING, sanitized, job_id),
+                (STATUS_PENDING, sanitized, job_id, STATUS_CANCELLED),
             )
 
     def mark_job_failed(self, job_id: str, batch_id: str, error_message: str) -> None:
@@ -178,9 +181,9 @@ class PostgresImportJobRepository:
                 """
                     UPDATE import_jobs
                     SET status = %s, error_message = %s, updated_at = now()
-                    WHERE id = %s
+                    WHERE id = %s AND status != %s
                     """,
-                (STATUS_ERROR, sanitized, job_id),
+                (STATUS_ERROR, sanitized, job_id, STATUS_CANCELLED),
             )
             self._refresh_batch_status(cur, batch_id)
 

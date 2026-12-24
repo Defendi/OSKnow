@@ -25,6 +25,27 @@ def test_load_settings_valid_defaults() -> None:
     assert settings.max_job_retries == 3
     assert settings.prefetch_count == 1
     assert settings.health_port == 8084
+    assert settings.pdf_ocr_enabled is False
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("true", True),
+        ("TRUE", True),
+        ("1", True),
+        ("false", False),
+        ("0", False),
+        ("", False),
+    ],
+)
+def test_load_settings_pdf_ocr_enabled_flag(raw_value: str, expected: bool) -> None:
+    env = _valid_env()
+    env["PDF_OCR_ENABLED"] = raw_value
+
+    settings = load_settings(env)
+
+    assert settings.pdf_ocr_enabled is expected
 
 
 @pytest.mark.parametrize(

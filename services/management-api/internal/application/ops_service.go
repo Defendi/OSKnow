@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -67,7 +68,11 @@ func (s *OpsService) GetOverview(ctx context.Context) domain.OpsOverview {
 		go func() {
 			defer wg.Done()
 			qList, err := s.rabbit.ListQueues(globalCtx)
-			if err == nil && qList != nil {
+			if err != nil {
+				slog.Warn("ops_list_queues_failed", "error", err)
+				return
+			}
+			if qList != nil {
 				queues = qList
 			}
 		}()
@@ -226,12 +231,11 @@ func parsePrometheusSummary(raw string) (requestsTotal uint64, errorsTotal uint6
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		metricExpr, valStr, ok := splitPrometheusLine(line)
+		if !ok {
 			continue
 		}
-		metricExpr := fields[0]
-		val, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+		val, err := strconv.ParseFloat(valStr, 64)
 		if err != nil {
 			continue
 		}
@@ -245,7 +249,9 @@ func parsePrometheusSummary(raw string) (requestsTotal uint64, errorsTotal uint6
 		case "http_requests_total":
 			requestsTotal += uint64(val)
 		case "http_errors_total":
-			errorsTotal += uint64(val)
+			if is5xxErrorMetric(metricExpr) {
+				errorsTotal += uint64(val)
+			}
 		case "http_request_duration_seconds_sum":
 			durSum += val
 		case "http_request_duration_seconds_count":
@@ -257,4 +263,134 @@ func parsePrometheusSummary(raw string) (requestsTotal uint64, errorsTotal uint6
 		avgLatencyMs = (durSum / durCount) * 1000.0
 	}
 	return requestsTotal, errorsTotal, avgLatencyMs
+}
+
+func splitPrometheusLine(line string) (metricExpr string, valStr string, ok bool) {
+	if openIdx := strings.IndexByte(line, '{'); openIdx >= 0 {
+		inQuotes := false
+		escaped := false
+		closeIdx := -1
+		for i := openIdx + 1; i < len(line); i++ {
+			c := line[i]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' && inQuotes {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inQuotes = !inQuotes
+				continue
+			}
+			if c == '}' && !inQuotes {
+				closeIdx = i
+				break
+			}
+		}
+		if closeIdx < 0 {
+			return "", "", false
+		}
+		rest := strings.Fields(line[closeIdx+1:])
+		if len(rest) == 0 {
+			return "", "", false
+		}
+		return line[:closeIdx+1], rest[0], true
+	}
+
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return "", "", false
+	}
+	return fields[0], fields[1], true
+}
+
+// is5xxErrorMetric verifica se uma série Prometheus de http_errors_total representa erro 5xx.
+// Suporta séries Go (status_class="5xx") e séries Python (status="500"/"503"/"5xx" sem status_class).
+func is5xxErrorMetric(metricExpr string) bool {
+	if statusClass, ok := extractPrometheusLabel(metricExpr, "status_class"); ok {
+		return statusClass == "5xx"
+	}
+	if status, ok := extractPrometheusLabel(metricExpr, "status"); ok {
+		return status == "5xx" || (len(status) == 3 && status[0] == '5' && status[1] >= '0' && status[1] <= '9' && status[2] >= '0' && status[2] <= '9')
+	}
+	return true
+}
+
+// extractPrometheusLabel retorna o valor de uma label específica (ex.: "status_class" ou "status")
+// a partir de uma expressão Prometheus no formato metric{k1="v1",k2="v2"}.
+func extractPrometheusLabel(metricExpr, labelName string) (string, bool) {
+	openIdx := strings.IndexByte(metricExpr, '{')
+	closeIdx := strings.LastIndexByte(metricExpr, '}')
+	if openIdx < 0 || closeIdx <= openIdx {
+		return "", false
+	}
+
+	labels := metricExpr[openIdx+1 : closeIdx]
+	i := 0
+	n := len(labels)
+	for i < n {
+		for i < n && (labels[i] == ' ' || labels[i] == '\t' || labels[i] == ',') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+
+		keyStart := i
+		for i < n && labels[i] != '=' && labels[i] != ',' {
+			i++
+		}
+		if i >= n || labels[i] != '=' {
+			for i < n && labels[i] != ',' {
+				i++
+			}
+			continue
+		}
+		key := strings.TrimSpace(labels[keyStart:i])
+		i++ // skip '='
+
+		for i < n && (labels[i] == ' ' || labels[i] == '\t') {
+			i++
+		}
+		if i >= n || labels[i] != '"' {
+			for i < n && labels[i] != ',' {
+				i++
+			}
+			continue
+		}
+		i++ // skip opening '"'
+
+		var valBuf strings.Builder
+		for i < n {
+			c := labels[i]
+			if c == '\\' && i+1 < n {
+				next := labels[i+1]
+				switch next {
+				case 'n':
+					valBuf.WriteByte('\n')
+				case '"', '\\':
+					valBuf.WriteByte(next)
+				default:
+					valBuf.WriteByte('\\')
+					valBuf.WriteByte(next)
+				}
+				i += 2
+				continue
+			}
+			if c == '"' {
+				i++ // skip closing '"'
+				break
+			}
+			valBuf.WriteByte(c)
+			i++
+		}
+
+		if key == labelName {
+			return valBuf.String(), true
+		}
+	}
+
+	return "", false
 }

@@ -16,6 +16,9 @@ const (
 	testUserID  = "22222222-2222-4222-8222-222222222222"
 	testWSID    = "33333333-3333-4333-8333-333333333333"
 	testConnID  = "44444444-4444-4444-8444-444444444444"
+	testJobID   = "55555555-5555-4555-8555-555555555555"
+	testBatchID = "66666666-6666-4666-8666-666666666666"
+	testDocID   = "77777777-7777-4777-8777-777777777777"
 )
 
 type stubAuditPub struct {
@@ -42,6 +45,11 @@ type stubAdminRepo struct {
 	revokedResult   *domain.RevokeConnectionResult
 	usabilityResult *domain.UsabilityAnalytics
 	deletedWSID     string
+	importList      *domain.AdminImportList
+	importJob       *domain.AdminImportJob
+	cancelImportRes *domain.CancelAdminImportResult
+	deletedJobID    string
+	lastImportFilt  domain.ListAdminImportsFilter
 }
 
 func (r *stubAdminRepo) ListUsers(_ context.Context, _ domain.ListUsersFilter) (*domain.AdminUserList, error) {
@@ -210,6 +218,66 @@ func (r *stubAdminRepo) ListWebhookDeliveries(_ context.Context, _ string, _ int
 	return []domain.AdminWebhookDelivery{}, nil
 }
 
+func (r *stubAdminRepo) ListAdminImports(_ context.Context, filter domain.ListAdminImportsFilter) (*domain.AdminImportList, error) {
+	r.lastImportFilt = filter
+	if r.importList != nil {
+		return r.importList, nil
+	}
+	return &domain.AdminImportList{Imports: []domain.AdminImportJob{}, Total: 0}, nil
+}
+
+func (r *stubAdminRepo) GetAdminImportJob(_ context.Context, _ string) (*domain.AdminImportJob, error) {
+	if r.importJob == nil {
+		return nil, domain.ErrNotFound
+	}
+	return r.importJob, nil
+}
+
+func (r *stubAdminRepo) CancelAdminImportJob(_ context.Context, jobID string) (*domain.CancelAdminImportResult, error) {
+	if r.cancelImportRes != nil {
+		return r.cancelImportRes, nil
+	}
+	job := domain.AdminImportJob{
+		ID:           jobID,
+		BatchID:      testBatchID,
+		WorkspaceID:  testWSID,
+		OwnerID:      testUserID,
+		Filename:     "Relatorio.pdf",
+		Status:       domain.ImportStatusCancelled,
+		ErrorMessage: domain.ImportCancelledByAdminMsg,
+	}
+	return &domain.CancelAdminImportResult{
+		Job:         job,
+		BatchStatus: domain.ImportStatusCancelled,
+	}, nil
+}
+
+func (r *stubAdminRepo) DeleteAdminImportJob(_ context.Context, jobID string) error {
+	r.deletedJobID = jobID
+	return nil
+}
+
+type stubCoreCleanupClient struct {
+	called          bool
+	lastDeleteDoc   bool
+	lastDocID       string
+	lastStorageKey  string
+	storageDeleted  bool
+	documentDeleted bool
+	err             error
+}
+
+func (c *stubCoreCleanupClient) CleanupImportArtifacts(_ context.Context, _, _, _, _, storageKey, documentID string, deleteDocument bool) (bool, bool, error) {
+	c.called = true
+	c.lastDeleteDoc = deleteDocument
+	c.lastDocID = documentID
+	c.lastStorageKey = storageKey
+	if c.err != nil {
+		return false, false, c.err
+	}
+	return c.storageDeleted, c.documentDeleted, nil
+}
+
 func TestAdminService_UpdateUserStatus_BlocksSelfDeactivationAndAudits(t *testing.T) {
 	repo := &stubAdminRepo{}
 	aud := &stubAuditPub{}
@@ -332,4 +400,164 @@ func TestAdminService_Usability_ValidatesDateRange(t *testing.T) {
 	if res.From != "2026-12-01" || res.To != "2026-12-23" {
 		t.Fatalf("intervalo inesperado: %+v", res)
 	}
+}
+
+func TestAdminServiceListCancelDeleteImports(t *testing.T) {
+	docID := testDocID
+
+	t.Run("listagem valida filtros e rejeita status ou workspace_id invalido", func(t *testing.T) {
+		repo := &stubAdminRepo{
+			importList: &domain.AdminImportList{
+				Imports: []domain.AdminImportJob{{ID: testJobID, OwnerName: "Maria Silva", OwnerEmail: "maria@empresa.com"}},
+				Total:   1,
+			},
+		}
+		svc := NewAdminService(repo, nil)
+
+		if _, err := svc.ListImports(context.Background(), domain.ListAdminImportsFilter{WorkspaceID: "nao-uuid"}); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("esperava ErrValidation para workspace_id inválido, obteve %v", err)
+		}
+		if _, err := svc.ListImports(context.Background(), domain.ListAdminImportsFilter{Status: "inexistente"}); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("esperava ErrValidation para status inválido, obteve %v", err)
+		}
+
+		res, err := svc.ListImports(context.Background(), domain.ListAdminImportsFilter{
+			WorkspaceID: testWSID,
+			Status:      domain.ImportStatusPending,
+			Query:       "maria",
+			Limit:       500,
+			Offset:      -5,
+		})
+		if err != nil {
+			t.Fatalf("erro inesperado: %v", err)
+		}
+		if res.Total != 1 || repo.lastImportFilt.Limit != 200 || repo.lastImportFilt.Offset != 0 {
+			t.Fatalf("resultado ou normalização inesperada: res=%+v filt=%+v", res, repo.lastImportFilt)
+		}
+	})
+
+	t.Run("cancelar pendente e processando funciona e audita; terminais retornam conflito", func(t *testing.T) {
+		for _, activeStatus := range []string{domain.ImportStatusPending, domain.ImportStatusProcessing} {
+			repo := &stubAdminRepo{
+				importJob: &domain.AdminImportJob{
+					ID:          testJobID,
+					BatchID:     testBatchID,
+					WorkspaceID: testWSID,
+					OwnerID:     testUserID,
+					Filename:    "Arquivo.pdf",
+					Status:      activeStatus,
+				},
+			}
+			aud := &stubAuditPub{}
+			svc := NewAdminService(repo, aud)
+
+			res, err := svc.CancelImport(context.Background(), testAdminID, "corr-cancel", testJobID)
+			if err != nil {
+				t.Fatalf("esperava sucesso ao cancelar %s, obteve %v", activeStatus, err)
+			}
+			if res.Job.Status != domain.ImportStatusCancelled {
+				t.Fatalf("esperava status cancelado, obteve %s", res.Job.Status)
+			}
+			if len(aud.events) != 1 || aud.events[0].Action != "admin.import.cancel" {
+				t.Fatalf("esperava auditoria admin.import.cancel, obteve %+v", aud.events)
+			}
+		}
+
+		for _, terminalStatus := range []string{domain.ImportStatusCompleted, domain.ImportStatusError, domain.ImportStatusCancelled} {
+			repo := &stubAdminRepo{
+				importJob: &domain.AdminImportJob{
+					ID:     testJobID,
+					Status: terminalStatus,
+				},
+			}
+			svc := NewAdminService(repo, nil)
+			if _, err := svc.CancelImport(context.Background(), testAdminID, "corr-term", testJobID); !errors.Is(err, domain.ErrConflict) {
+				t.Fatalf("esperava ErrConflict ao cancelar %s, obteve %v", terminalStatus, err)
+			}
+		}
+	})
+
+	t.Run("excluir job concluido com delete_document true e false audita e chama core cleanup", func(t *testing.T) {
+		for _, deleteDoc := range []bool{true, false} {
+			repo := &stubAdminRepo{
+				importJob: &domain.AdminImportJob{
+					ID:          testJobID,
+					BatchID:     testBatchID,
+					WorkspaceID: testWSID,
+					OwnerID:     testUserID,
+					DocumentID:  &docID,
+					Filename:    "Manual.pdf",
+					StorageKey:  testWSID + "/raw/manual.pdf",
+					Status:      domain.ImportStatusCompleted,
+				},
+			}
+			aud := &stubAuditPub{}
+			cleanup := &stubCoreCleanupClient{
+				storageDeleted:  true,
+				documentDeleted: deleteDoc,
+			}
+			svc := NewAdminService(repo, aud).WithCoreCleanupClient(cleanup)
+
+			res, err := svc.DeleteImport(context.Background(), testAdminID, "corr-del", testJobID, deleteDoc)
+			if err != nil {
+				t.Fatalf("erro inesperado ao excluir (delete_document=%v): %v", deleteDoc, err)
+			}
+			if !cleanup.called || cleanup.lastDeleteDoc != deleteDoc || cleanup.lastDocID != testDocID {
+				t.Fatalf("core cleanup não recebeu parâmetros esperados: %+v", cleanup)
+			}
+			if repo.deletedJobID != testJobID {
+				t.Fatalf("esperava DeleteAdminImportJob(%s), obteve %s", testJobID, repo.deletedJobID)
+			}
+			if !res.Deleted || !res.StorageDeleted || res.DocumentDeleted != deleteDoc {
+				t.Fatalf("resultado inesperado: %+v", res)
+			}
+			if len(aud.events) != 1 || aud.events[0].Action != "admin.import.delete" {
+				t.Fatalf("esperava auditoria admin.import.delete, obteve %+v", aud.events)
+			}
+		}
+	})
+
+	t.Run("excluir job processando retorna conflito sem acionar core", func(t *testing.T) {
+		repo := &stubAdminRepo{
+			importJob: &domain.AdminImportJob{
+				ID:     testJobID,
+				Status: domain.ImportStatusProcessing,
+			},
+		}
+		cleanup := &stubCoreCleanupClient{storageDeleted: true}
+		svc := NewAdminService(repo, nil).WithCoreCleanupClient(cleanup)
+
+		if _, err := svc.DeleteImport(context.Background(), testAdminID, "corr-proc", testJobID, false); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("esperava ErrConflict ao excluir job processando, obteve %v", err)
+		}
+		if cleanup.called || repo.deletedJobID != "" {
+			t.Fatal("não deveria acionar cleanup nem remover registro quando job está em processamento")
+		}
+	})
+
+	t.Run("falha no core cleanup retorna ErrUpstream e preserva registro no banco", func(t *testing.T) {
+		repo := &stubAdminRepo{
+			importJob: &domain.AdminImportJob{
+				ID:          testJobID,
+				BatchID:     testBatchID,
+				WorkspaceID: testWSID,
+				OwnerID:     testUserID,
+				StorageKey:  testWSID + "/raw/manual.pdf",
+				Status:      domain.ImportStatusCompleted,
+			},
+		}
+		aud := &stubAuditPub{}
+		cleanup := &stubCoreCleanupClient{err: errors.New("connection refused")}
+		svc := NewAdminService(repo, aud).WithCoreCleanupClient(cleanup)
+
+		if _, err := svc.DeleteImport(context.Background(), testAdminID, "corr-fail", testJobID, true); !errors.Is(err, domain.ErrUpstream) {
+			t.Fatalf("esperava ErrUpstream quando core falha, obteve %v", err)
+		}
+		if repo.deletedJobID != "" {
+			t.Fatalf("registro não deve ser removido quando core cleanup falha, mas deletou %s", repo.deletedJobID)
+		}
+		if len(aud.events) != 0 {
+			t.Fatalf("não deve auditar exclusão quando core falha, obteve %+v", aud.events)
+		}
+	})
 }

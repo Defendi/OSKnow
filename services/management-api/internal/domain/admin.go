@@ -11,6 +11,7 @@ var (
 	ErrValidation         = errors.New("dados inválidos")
 	ErrConflict           = errors.New("conflito de estado")
 	ErrForbidden          = errors.New("acesso negado")
+	ErrUpstream           = errors.New("falha ao comunicar com serviço interno")
 	ErrSelfDeactivate     = errors.New("não é permitido desativar a própria conta administrativa")
 	ErrLastWorkspaceAdmin = errors.New("usuário é o único administrador do workspace; confirme com force=true ou promova outro responsável")
 )
@@ -27,6 +28,14 @@ const (
 
 	DefaultMaxDocuments      = 100
 	DefaultStorageLimitBytes = int64(536870912)
+
+	ImportStatusPending                  = "pendente"
+	ImportStatusProcessing               = "processando"
+	ImportStatusCompleted                = "concluído"
+	ImportStatusError                    = "erro"
+	ImportStatusCancelled                = "cancelado"
+	ImportBatchStatusCompletedWithErrors = "concluído_com_erros"
+	ImportCancelledByAdminMsg            = "Cancelado pelo administrador"
 )
 
 // AdminUser representa a visão administrativa de um usuário da plataforma.
@@ -325,6 +334,63 @@ type UsabilityAnalytics struct {
 	WorkspaceRanking []WorkspaceRankingItem `json:"workspace_ranking"`
 }
 
+// AdminImportJob representa a visão administrativa global de um job de importação.
+type AdminImportJob struct {
+	ID            string    `json:"id"`
+	BatchID       string    `json:"batch_id"`
+	WorkspaceID   string    `json:"workspace_id"`
+	WorkspaceName string    `json:"workspace_name"`
+	NotebookID    string    `json:"notebook_id"`
+	NotebookName  string    `json:"notebook_name"`
+	OwnerID       string    `json:"owner_id"`
+	OwnerName     string    `json:"owner_name"`
+	OwnerEmail    string    `json:"owner_email"`
+	DocumentID    *string   `json:"document_id,omitempty"`
+	Filename      string    `json:"filename"`
+	Extension     string    `json:"extension"`
+	SizeBytes     int64     `json:"size_bytes"`
+	StorageKey    string    `json:"-"`
+	Status        string    `json:"status"`
+	ErrorMessage  string    `json:"error_message,omitempty"`
+	Attempts      int       `json:"attempts"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// ListAdminImportsFilter define filtros e paginação da listagem global de importações.
+type ListAdminImportsFilter struct {
+	WorkspaceID string
+	Status      string
+	Query       string
+	Limit       int
+	Offset      int
+}
+
+// AdminImportList representa a listagem paginada de importações administrativas.
+type AdminImportList struct {
+	Imports []AdminImportJob `json:"imports"`
+	Total   int              `json:"total"`
+}
+
+// CancelAdminImportResult representa o resultado do cancelamento administrativo de um job.
+type CancelAdminImportResult struct {
+	Job         AdminImportJob `json:"job"`
+	BatchStatus string         `json:"batch_status"`
+}
+
+// DeleteAdminImportResult representa o resultado da exclusão administrativa de um job.
+type DeleteAdminImportResult struct {
+	Deleted         bool   `json:"deleted"`
+	JobID           string `json:"job_id"`
+	StorageDeleted  bool   `json:"storage_deleted"`
+	DocumentDeleted bool   `json:"document_deleted"`
+}
+
+// CoreImportCleanupClient aciona o endpoint interno do serviço core para limpeza de artefatos de importação.
+type CoreImportCleanupClient interface {
+	CleanupImportArtifacts(ctx context.Context, actorUserID, correlationID, workspaceID, jobID, storageKey, documentID string, deleteDocument bool) (storageDeleted bool, documentDeleted bool, err error)
+}
+
 // AdminRepository define o contrato de persistência dos 5 módulos administrativos.
 type AdminRepository interface {
 	// Módulo 1: Usuários
@@ -362,4 +428,10 @@ type AdminRepository interface {
 	UpdateWebhook(ctx context.Context, webhookID string, input UpdateAdminWebhookInput) (*AdminWebhook, error)
 	DeleteWebhook(ctx context.Context, webhookID string) error
 	ListWebhookDeliveries(ctx context.Context, webhookID string, limit int) ([]AdminWebhookDelivery, error)
+
+	// Módulo 7: Importações Globais
+	ListAdminImports(ctx context.Context, filter ListAdminImportsFilter) (*AdminImportList, error)
+	GetAdminImportJob(ctx context.Context, jobID string) (*AdminImportJob, error)
+	CancelAdminImportJob(ctx context.Context, jobID string) (*CancelAdminImportResult, error)
+	DeleteAdminImportJob(ctx context.Context, jobID string) error
 }

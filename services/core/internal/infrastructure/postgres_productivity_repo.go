@@ -156,7 +156,9 @@ func (r *PostgresProductivityRepository) GetTrashedDocument(ctx context.Context,
 	err := r.pool.QueryRow(ctx, `
 		SELECT d.id::text, d.workspace_id::text, d.notebook_id::text, d.title, d.origin,
 		       d.categories, d.current_version, dv.content, dv.content_format,
-		       d.author_user_id::text, d.created_at, d.updated_at, d.deleted_at
+		       d.author_user_id::text,
+		       EXISTS (SELECT 1 FROM import_jobs ij WHERE ij.workspace_id = d.workspace_id AND ij.document_id = d.id) AS has_original,
+		       d.created_at, d.updated_at, d.deleted_at
 		FROM documents d
 		INNER JOIN document_versions dv
 		    ON dv.document_id = d.id AND dv.workspace_id = d.workspace_id AND dv.version_number = d.current_version
@@ -164,7 +166,7 @@ func (r *PostgresProductivityRepository) GetTrashedDocument(ctx context.Context,
 	`, documentID, workspaceID).Scan(
 		&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
 		&d.Categories, &d.CurrentVersion, &d.Content, &d.ContentFormat,
-		&d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt, &d.DeletedAt,
+		&d.AuthorUserID, &d.HasOriginal, &d.CreatedAt, &d.UpdatedAt, &d.DeletedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -218,10 +220,12 @@ func (r *PostgresProductivityRepository) RestoreTrashedDocument(ctx context.Cont
 		UPDATE documents
 		SET deleted_at = NULL, notebook_id = $1, updated_at = now()
 		WHERE id = $2 AND workspace_id = $3 AND deleted_at IS NOT NULL
-		RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text, created_at, updated_at
+		RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text,
+		          EXISTS (SELECT 1 FROM import_jobs ij WHERE ij.workspace_id = documents.workspace_id AND ij.document_id = documents.id),
+		          created_at, updated_at
 	`, targetNotebookID, documentID, workspaceID).Scan(
 		&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
-		&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
+		&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.HasOriginal, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("erro ao restaurar documento da lixeira: %w", err)

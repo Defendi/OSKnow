@@ -31,6 +31,11 @@ import {
 import { type ApiClient, ApiError } from '@/infrastructure/api-client';
 import { getCachedPublicConfig } from '@/infrastructure/public-config';
 import {
+  type AdminImportsModalState,
+  buildAdminImportsModal,
+  createInitialAdminImportsState,
+} from '@/presentation/admin-imports-modal';
+import {
   type AdminPanelState,
   type AdminPanelTab,
   buildAdminPanelModal,
@@ -89,6 +94,12 @@ import {
 } from '@/presentation/workspaces-modal';
 
 const UI_STATE_KEY = 'osknow_ui_state';
+
+export const IMPORT_POLL_INTERVAL_MS = 1500;
+export const IMPORT_POLL_MAX_ATTEMPTS = 120;
+export const IMPORT_POLL_MAX_CONSECUTIVE_ERRORS = 3;
+
+const ACTIVE_IMPORT_JOB_STATUSES = new Set(['pendente', 'processando']);
 
 interface UiCollapseState {
   sidebarCollapsed: boolean;
@@ -174,12 +185,16 @@ interface BackofficeState {
   activeImportBatchId: string;
   activeImportJobs: ImportJob[];
   importUploading: boolean;
+  importPollingActive: boolean;
+  importPollingNotice: string | null;
   credentialsModalOpen: boolean;
   credentialsState: CredentialsModalState;
   opsModalOpen: boolean;
   opsState: OpsModalState;
   adminPanelModalOpen: boolean;
   adminPanelState: AdminPanelState;
+  adminImportsModalOpen: boolean;
+  adminImportsState: AdminImportsModalState;
   modal:
     | { kind: 'workspace' }
     | { kind: 'collection'; editing?: Collection }
@@ -262,6 +277,8 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     activeImportBatchId: '',
     activeImportJobs: [],
     importUploading: false,
+    importPollingActive: false,
+    importPollingNotice: null,
     credentialsModalOpen: false,
     credentialsState: {
       activeTab: 'mcp-tokens',
@@ -279,7 +296,33 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     },
     adminPanelModalOpen: false,
     adminPanelState: createInitialAdminPanelState(),
+    adminImportsModalOpen: false,
+    adminImportsState: createInitialAdminImportsState(),
     modal: null,
+  };
+
+  let importPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let importPollInFlight = false;
+  let importPollAttempts = 0;
+  let importPollConsecutiveErrors = 0;
+  let importPollGeneration = 0;
+
+  const hasActiveImportJobs = (jobs: ImportJob[]): boolean =>
+    jobs.some((job) => ACTIVE_IMPORT_JOB_STATUSES.has(job.status));
+
+  const stopImportPolling = (preserveNotice = false): void => {
+    importPollGeneration += 1;
+    if (importPollTimer !== null) {
+      clearTimeout(importPollTimer);
+      importPollTimer = null;
+    }
+    importPollInFlight = false;
+    importPollAttempts = 0;
+    importPollConsecutiveErrors = 0;
+    state.importPollingActive = false;
+    if (!preserveNotice) {
+      state.importPollingNotice = null;
+    }
   };
 
   const loadAdminTabData = async (tab: AdminPanelTab): Promise<void> => {
@@ -348,6 +391,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       }
     } catch (err: unknown) {
       if (err instanceof ApiError && err.isUnauthorized) {
+        stopImportPolling();
         onLoggedOut();
         return;
       }
@@ -361,6 +405,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
   const handleApiError = (err: unknown): void => {
     if (err instanceof ApiError) {
       if (err.isUnauthorized) {
+        stopImportPolling();
         onLoggedOut();
         return;
       }
@@ -387,6 +432,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
   };
 
   const loadWorkspaceData = async (workspaceId: string): Promise<void> => {
+    stopImportPolling();
     state.activeWorkspaceId = workspaceId;
     state.bannerError = null;
     state.conflictNotice = null;
@@ -448,6 +494,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
   };
 
   const selectNotebook = async (notebookId: string): Promise<void> => {
+    stopImportPolling();
     state.activeNotebookId = notebookId;
     const nb = state.notebooks.find((item) => item.id === notebookId);
     if (nb) {
@@ -553,6 +600,44 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       handleApiError(err);
     } finally {
       state.opsState.loading = false;
+      render();
+    }
+  };
+
+  const loadAdminImportsData = async (): Promise<void> => {
+    const st = state.adminImportsState;
+    st.loading = true;
+    st.error = null;
+    render();
+    try {
+      const [res, wsList] = await Promise.all([
+        api.listAdminImports({
+          q: st.search.trim() || undefined,
+          status: st.statusFilter || undefined,
+          workspace_id: st.workspaceFilter || undefined,
+          limit: st.limit,
+          offset: st.offset,
+        }),
+        state.adminPanelState.workspaces.length > 0
+          ? Promise.resolve(state.adminPanelState.workspaces)
+          : typeof api.listAdminWorkspaces === 'function'
+            ? api.listAdminWorkspaces().catch(() => [])
+            : Promise.resolve([]),
+      ]);
+      st.imports = res.imports;
+      st.total = res.total;
+      if (wsList.length > 0) {
+        state.adminPanelState.workspaces = wsList;
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.isUnauthorized) {
+        stopImportPolling();
+        onLoggedOut();
+        return;
+      }
+      st.error = err instanceof Error ? err.message : 'Erro ao carregar importações.';
+    } finally {
+      st.loading = false;
       render();
     }
   };
@@ -742,6 +827,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         state.templatesModalMode !== null ||
         state.credentialsModalOpen ||
         state.adminPanelModalOpen ||
+        state.adminImportsModalOpen ||
         state.opsModalOpen ||
         state.modal)
     ) {
@@ -755,12 +841,18 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       state.workspacesModalOpen = false;
       state.wikiModalOpen = false;
       state.searchOpen = false;
+      if (state.importModalOpen) {
+        stopImportPolling();
+      }
       state.importModalOpen = false;
       state.diffModalOpen = false;
       state.templatesModalMode = null;
       state.credentialsModalOpen = false;
       state.opsModalOpen = false;
       state.adminPanelModalOpen = false;
+      state.adminImportsModalOpen = false;
+      state.adminImportsState.cancelTarget = null;
+      state.adminImportsState.deleteTarget = null;
       state.modal = null;
       render();
       if (prevFocus && typeof prevFocus.focus === 'function') {
@@ -1161,6 +1253,16 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
                 .catch(() => {});
             }
           },
+          onOpenImports: () => {
+            state.adminPanelModalOpen = false;
+            state.adminImportsState.feedback = null;
+            state.adminImportsState.error = null;
+            state.adminImportsState.cancelTarget = null;
+            state.adminImportsState.deleteTarget = null;
+            state.adminImportsState.deleteAlsoDocument = false;
+            state.adminImportsModalOpen = true;
+            void loadAdminImportsData();
+          },
           onOpenOps: () => {
             state.adminPanelModalOpen = false;
             state.opsState.feedback = null;
@@ -1169,6 +1271,51 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
             void loadOpsData();
           },
           onLoadTab: loadAdminTabData,
+          onRender: render,
+        }),
+      );
+    }
+    if (state.adminImportsModalOpen) {
+      container.appendChild(
+        buildAdminImportsModal({
+          api,
+          state: state.adminImportsState,
+          workspaces: state.adminPanelState.workspaces,
+          onClose: () => {
+            const shouldReloadDocs = state.adminImportsState.documentsModified;
+            state.adminImportsModalOpen = false;
+            state.adminImportsState.documentsModified = false;
+            state.adminImportsState.cancelTarget = null;
+            state.adminImportsState.deleteTarget = null;
+            state.adminImportsState.deleteAlsoDocument = false;
+            render();
+            if (shouldReloadDocs && state.activeWorkspaceId) {
+              void (async () => {
+                try {
+                  const quota = await api
+                    .getWorkspaceQuota(state.activeWorkspaceId)
+                    .catch(() => state.quota);
+                  state.quota = quota;
+                  if (state.activeNotebookId) {
+                    state.documents = await api.listDocuments(
+                      state.activeWorkspaceId,
+                      state.activeNotebookId,
+                    );
+                    if (
+                      state.activeDocument &&
+                      !state.documents.some((d) => d.id === state.activeDocument?.id)
+                    ) {
+                      state.activeDocument = state.documents[0] ?? null;
+                    }
+                  }
+                  render();
+                } catch {
+                  // Mantém o estado atual caso a atualização em segundo plano falhe.
+                }
+              })();
+            }
+          },
+          onReload: loadAdminImportsData,
           onRender: render,
         }),
       );
@@ -1658,6 +1805,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       try {
         await api.logout();
       } finally {
+        stopImportPolling();
         onLoggedOut();
       }
     });
@@ -2233,15 +2381,17 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     });
     actionRow.appendChild(shareBtn);
 
-    const originalBtn = document.createElement('button');
-    originalBtn.type = 'button';
-    originalBtn.className = 'btn btn-secondary btn-sm';
-    originalBtn.setAttribute('data-testid', 'download-original-btn');
-    originalBtn.textContent = 'Baixar Original';
-    originalBtn.addEventListener('click', () => {
-      void triggerOriginalDownload(doc.id);
-    });
-    actionRow.appendChild(originalBtn);
+    if (doc.has_original === true) {
+      const originalBtn = document.createElement('button');
+      originalBtn.type = 'button';
+      originalBtn.className = 'btn btn-secondary btn-sm';
+      originalBtn.setAttribute('data-testid', 'download-original-btn');
+      originalBtn.textContent = 'Baixar Original';
+      originalBtn.addEventListener('click', () => {
+        void triggerOriginalDownload(doc.id);
+      });
+      actionRow.appendChild(originalBtn);
+    }
 
     if (canWrite && !viewingVersion) {
       const editBtn = document.createElement('button');
@@ -2566,16 +2716,19 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     metaSection.appendChild(list);
 
-    const origBtn = document.createElement('button');
-    origBtn.type = 'button';
-    origBtn.className = 'btn btn-secondary btn-sm';
-    origBtn.style.marginTop = '0.6rem';
-    origBtn.style.width = '100%';
-    origBtn.textContent = 'Baixar Arquivo Original';
-    origBtn.addEventListener('click', () => {
-      void triggerOriginalDownload(doc.id);
-    });
-    metaSection.appendChild(origBtn);
+    if (doc.has_original === true) {
+      const origBtn = document.createElement('button');
+      origBtn.type = 'button';
+      origBtn.className = 'btn btn-secondary btn-sm';
+      origBtn.style.marginTop = '0.6rem';
+      origBtn.style.width = '100%';
+      origBtn.setAttribute('data-testid', 'inspector-download-original-btn');
+      origBtn.textContent = 'Baixar Arquivo Original';
+      origBtn.addEventListener('click', () => {
+        void triggerOriginalDownload(doc.id);
+      });
+      metaSection.appendChild(origBtn);
+    }
 
     inspector.appendChild(metaSection);
 
@@ -2879,19 +3032,85 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     btn.textContent = '×';
   };
 
+  const reloadAfterImportCompletion = async (
+    workspaceId: string,
+    notebookId: string,
+  ): Promise<void> => {
+    if (!workspaceId || state.activeWorkspaceId !== workspaceId) return;
+    const shouldReloadDocs = Boolean(notebookId && state.activeNotebookId === notebookId);
+    const [docsResult, quotaResult] = await Promise.all([
+      shouldReloadDocs
+        ? api.listDocuments(workspaceId, notebookId).catch(() => null)
+        : Promise.resolve(null),
+      api.getWorkspaceQuota(workspaceId).catch(() => null),
+    ]);
+    if (state.activeWorkspaceId !== workspaceId) return;
+    if (shouldReloadDocs && state.activeNotebookId === notebookId && docsResult !== null) {
+      state.documents = docsResult;
+    }
+    if (quotaResult !== null) {
+      state.quota = quotaResult;
+    }
+  };
+
+  const scheduleNextImportPoll = (generation: number): void => {
+    if (
+      generation !== importPollGeneration ||
+      !state.importModalOpen ||
+      !state.activeImportBatchId ||
+      !hasActiveImportJobs(state.activeImportJobs)
+    ) {
+      return;
+    }
+    if (importPollTimer !== null) {
+      clearTimeout(importPollTimer);
+    }
+    importPollTimer = setTimeout(() => {
+      importPollTimer = null;
+      if (generation !== importPollGeneration) return;
+      void refreshActiveImportBatch({ fromPolling: true, generation });
+    }, IMPORT_POLL_INTERVAL_MS);
+  };
+
+  const startImportPolling = (): void => {
+    stopImportPolling();
+    if (
+      !state.importModalOpen ||
+      !state.activeImportBatchId ||
+      !hasActiveImportJobs(state.activeImportJobs)
+    ) {
+      return;
+    }
+    state.importPollingActive = true;
+    state.importPollingNotice = null;
+    importPollAttempts = 0;
+    importPollConsecutiveErrors = 0;
+    const generation = importPollGeneration;
+    scheduleNextImportPoll(generation);
+  };
+
   const openImportModal = async (): Promise<void> => {
+    stopImportPolling();
     state.importModalOpen = true;
     render();
+    const workspaceId = state.activeWorkspaceId;
     try {
-      const batches = await api.listImportBatches(state.activeWorkspaceId);
+      const batches = await api.listImportBatches(workspaceId);
+      if (!state.importModalOpen || state.activeWorkspaceId !== workspaceId) return;
       state.importBatches = batches;
       if (batches[0]) {
         state.activeImportBatchId = batches[0].id;
-        const detail = await api.getImportBatch(state.activeWorkspaceId, batches[0].id);
+        const detail = await api.getImportBatch(workspaceId, batches[0].id);
+        if (!state.importModalOpen || state.activeWorkspaceId !== workspaceId) return;
         state.activeImportJobs = detail.jobs;
       } else {
         state.activeImportBatchId = '';
         state.activeImportJobs = [];
+      }
+      if (hasActiveImportJobs(state.activeImportJobs)) {
+        startImportPolling();
+      } else {
+        stopImportPolling();
       }
       render();
     } catch (err: unknown) {
@@ -2899,14 +3118,115 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     }
   };
 
-  const refreshActiveImportBatch = async (): Promise<void> => {
+  const refreshActiveImportBatch = async (options?: {
+    fromPolling?: boolean;
+    generation?: number;
+  }): Promise<void> => {
     if (!state.activeImportBatchId) return;
+    if (importPollInFlight) return;
+    const fromPolling = options?.fromPolling === true;
+    if (
+      fromPolling &&
+      options?.generation !== undefined &&
+      options.generation !== importPollGeneration
+    ) {
+      return;
+    }
+
+    const workspaceId = state.activeWorkspaceId;
+    const batchId = state.activeImportBatchId;
+    const notebookId = state.activeNotebookId;
+    const currentGen = options?.generation ?? importPollGeneration;
+
+    if (!fromPolling) {
+      importPollAttempts = 0;
+      importPollConsecutiveErrors = 0;
+      state.importPollingNotice = null;
+    }
+
+    importPollInFlight = true;
+    const prevCompletedIds = new Set(
+      state.activeImportJobs.filter((job) => job.status === 'concluído').map((job) => job.id),
+    );
+
     try {
-      const detail = await api.getImportBatch(state.activeWorkspaceId, state.activeImportBatchId);
+      const detail = await api.getImportBatch(workspaceId, batchId);
+      if (fromPolling) {
+        if (
+          currentGen !== importPollGeneration ||
+          !state.importModalOpen ||
+          state.activeWorkspaceId !== workspaceId ||
+          state.activeImportBatchId !== batchId
+        ) {
+          return;
+        }
+      } else if (state.activeWorkspaceId !== workspaceId || state.activeImportBatchId !== batchId) {
+        return;
+      }
+
       state.activeImportJobs = detail.jobs;
+      importPollConsecutiveErrors = 0;
+      if (fromPolling) {
+        importPollAttempts += 1;
+      }
+
+      const hasNewCompleted = detail.jobs.some(
+        (job) => job.status === 'concluído' && !prevCompletedIds.has(job.id),
+      );
+      if (hasNewCompleted) {
+        await reloadAfterImportCompletion(workspaceId, notebookId);
+      }
+
+      if (fromPolling && (currentGen !== importPollGeneration || !state.importModalOpen)) {
+        return;
+      }
+
+      if (!state.importModalOpen || !hasActiveImportJobs(state.activeImportJobs)) {
+        stopImportPolling();
+      } else if (fromPolling && importPollAttempts >= IMPORT_POLL_MAX_ATTEMPTS) {
+        state.importPollingNotice =
+          'A atualização automática atingiu o tempo limite. Clique em "Atualizar Status" para verificar novamente.';
+        stopImportPolling(true);
+      } else if (fromPolling) {
+        state.importPollingActive = true;
+        scheduleNextImportPoll(currentGen);
+      } else {
+        startImportPolling();
+      }
+
       render();
     } catch (err: unknown) {
-      handleApiError(err);
+      if (fromPolling) {
+        if (currentGen !== importPollGeneration || !state.importModalOpen) {
+          return;
+        }
+        if (err instanceof ApiError && err.isUnauthorized) {
+          stopImportPolling();
+          handleApiError(err);
+          return;
+        }
+        importPollConsecutiveErrors += 1;
+        if (importPollConsecutiveErrors >= IMPORT_POLL_MAX_CONSECUTIVE_ERRORS) {
+          stopImportPolling();
+          handleApiError(err);
+          return;
+        }
+        importPollAttempts += 1;
+        if (importPollAttempts >= IMPORT_POLL_MAX_ATTEMPTS) {
+          state.importPollingNotice =
+            'A atualização automática atingiu o tempo limite. Clique em "Atualizar Status" para verificar novamente.';
+          stopImportPolling(true);
+          render();
+          return;
+        }
+        scheduleNextImportPoll(currentGen);
+      } else {
+        handleApiError(err);
+      }
+    } finally {
+      if (currentGen === importPollGeneration) {
+        importPollInFlight = false;
+      }
     }
   };
 
@@ -2915,6 +3235,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     backdrop.className = 'modal-backdrop';
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) {
+        stopImportPolling();
         state.importModalOpen = false;
         render();
       }
@@ -2937,6 +3258,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     closeBtn.className = 'btn btn-ghost btn-sm';
     closeBtn.textContent = 'Fechar';
     closeBtn.addEventListener('click', () => {
+      stopImportPolling();
       state.importModalOpen = false;
       render();
     });
@@ -3001,6 +3323,11 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         state.activeImportBatchId = detail.batch.id;
         state.activeImportJobs = detail.jobs;
         state.importBatches = [detail.batch, ...state.importBatches];
+        if (hasActiveImportJobs(state.activeImportJobs)) {
+          startImportPolling();
+        } else {
+          stopImportPolling();
+        }
       } catch (err: unknown) {
         handleApiError(err);
       } finally {
@@ -3010,6 +3337,25 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     });
 
     card.appendChild(form);
+
+    if (state.importPollingActive) {
+      const indicator = document.createElement('p');
+      indicator.style.margin = '0.25rem 0 0 0';
+      indicator.style.fontSize = '0.78rem';
+      indicator.style.color = 'var(--text-secondary)';
+      indicator.setAttribute('data-testid', 'import-polling-indicator');
+      indicator.textContent = 'Atualizando status automaticamente...';
+      card.appendChild(indicator);
+    }
+
+    if (state.importPollingNotice) {
+      const notice = document.createElement('div');
+      notice.className = 'alert alert-warning';
+      notice.style.marginTop = '0.5rem';
+      notice.setAttribute('data-testid', 'import-polling-notice');
+      notice.textContent = state.importPollingNotice;
+      card.appendChild(notice);
+    }
 
     if (state.activeImportJobs.length > 0) {
       const tableWrap = document.createElement('div');
@@ -3039,7 +3385,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         const normalizedClass =
           job.status === 'concluído'
             ? 'concluido'
-            : job.status === 'processando' || job.status === 'erro'
+            : job.status === 'processando' || job.status === 'erro' || job.status === 'cancelado'
               ? job.status
               : 'pendente';
         badge.className = `badge badge-status-${normalizedClass}`;

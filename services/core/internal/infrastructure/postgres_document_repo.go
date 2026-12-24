@@ -25,7 +25,9 @@ func (r *PostgresDocumentRepository) ListDocumentsByNotebook(ctx context.Context
 	rows, err := r.pool.Query(ctx, `
 		SELECT d.id::text, d.workspace_id::text, d.notebook_id::text, d.title, d.origin,
 		       COALESCE(d.source_url, ''), d.categories, d.current_version, dv.content, dv.content_format,
-		       d.author_user_id::text, d.created_at, d.updated_at
+		       d.author_user_id::text,
+		       EXISTS (SELECT 1 FROM import_jobs ij WHERE ij.workspace_id = d.workspace_id AND ij.document_id = d.id) AS has_original,
+		       d.created_at, d.updated_at
 		FROM documents d
 		INNER JOIN document_versions dv
 		    ON dv.document_id = d.id AND dv.workspace_id = d.workspace_id AND dv.version_number = d.current_version
@@ -43,7 +45,7 @@ func (r *PostgresDocumentRepository) ListDocumentsByNotebook(ctx context.Context
 		if err := rows.Scan(
 			&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
 			&d.SourceURL, &d.Categories, &d.CurrentVersion, &d.Content, &d.ContentFormat,
-			&d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
+			&d.AuthorUserID, &d.HasOriginal, &d.CreatedAt, &d.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("erro ao ler documento: %w", err)
 		}
@@ -72,7 +74,9 @@ func (r *PostgresDocumentRepository) GetDocument(ctx context.Context, workspaceI
 	err := r.pool.QueryRow(ctx, `
 		SELECT d.id::text, d.workspace_id::text, d.notebook_id::text, d.title, d.origin,
 		       COALESCE(d.source_url, ''), d.categories, d.current_version, dv.content, dv.content_format,
-		       d.author_user_id::text, d.created_at, d.updated_at
+		       d.author_user_id::text,
+		       EXISTS (SELECT 1 FROM import_jobs ij WHERE ij.workspace_id = d.workspace_id AND ij.document_id = d.id) AS has_original,
+		       d.created_at, d.updated_at
 		FROM documents d
 		INNER JOIN document_versions dv
 		    ON dv.document_id = d.id AND dv.workspace_id = d.workspace_id AND dv.version_number = d.current_version
@@ -80,7 +84,7 @@ func (r *PostgresDocumentRepository) GetDocument(ctx context.Context, workspaceI
 	`, documentID, workspaceID).Scan(
 		&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
 		&d.SourceURL, &d.Categories, &d.CurrentVersion, &d.Content, &d.ContentFormat,
-		&d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
+		&d.AuthorUserID, &d.HasOriginal, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -185,10 +189,12 @@ func (r *PostgresDocumentRepository) UpdateDocumentVersion(ctx context.Context, 
 		UPDATE documents
 		SET title = $1, origin = $2, categories = $3, current_version = $4, updated_at = now()
 		WHERE id = $5 AND workspace_id = $6 AND deleted_at IS NULL
-		RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text, created_at, updated_at
+		RETURNING id::text, workspace_id::text, notebook_id::text, title, origin, categories, current_version, author_user_id::text,
+		          EXISTS (SELECT 1 FROM import_jobs ij WHERE ij.workspace_id = documents.workspace_id AND ij.document_id = documents.id),
+		          created_at, updated_at
 	`, params.Title, params.Origin, cats, nextVersion, params.DocumentID, params.WorkspaceID).Scan(
 		&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
-		&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
+		&d.Categories, &d.CurrentVersion, &d.AuthorUserID, &d.HasOriginal, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("erro ao atualizar documento: %w", err)
@@ -235,6 +241,34 @@ func (r *PostgresDocumentRepository) SoftDeleteDocument(ctx context.Context, wor
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+// HardDeleteDocument remove definitivamente o documento (e suas versões via cascata autorizada).
+// Retorna true se o documento existia e foi excluído, ou false caso já não exista.
+func (r *PostgresDocumentRepository) HardDeleteDocument(ctx context.Context, workspaceID, documentID string) (bool, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("erro ao iniciar transação de exclusão definitiva: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SET LOCAL osknow.allow_hard_delete = 'true'`); err != nil {
+		return false, fmt.Errorf("erro ao habilitar permissão de hard-delete na transação: %w", err)
+	}
+
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM documents
+		WHERE id = $1 AND workspace_id = $2
+	`, documentID, workspaceID)
+	if err != nil {
+		return false, fmt.Errorf("erro ao excluir documento definitivamente: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("erro ao confirmar exclusão definitiva do documento: %w", err)
+	}
+
+	return tag.RowsAffected() > 0, nil
 }
 
 func (r *PostgresDocumentRepository) ListDocumentVersions(ctx context.Context, workspaceID, documentID string) ([]domain.DocumentVersion, error) {

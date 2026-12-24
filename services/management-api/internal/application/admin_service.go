@@ -22,11 +22,12 @@ const (
 	credentialRandBytes  = 32
 )
 
-// AdminService implementa as regras de governança dos 5 módulos do Painel Administrativo.
+// AdminService implementa as regras de governança dos módulos do Painel Administrativo.
 type AdminService struct {
-	repo     domain.AdminRepository
-	auditPub audit.Publisher
-	now      func() time.Time
+	repo        domain.AdminRepository
+	auditPub    audit.Publisher
+	coreCleanup domain.CoreImportCleanupClient
+	now         func() time.Time
 }
 
 // NewAdminService instancia o serviço administrativo global.
@@ -39,6 +40,12 @@ func NewAdminService(repo domain.AdminRepository, auditPub audit.Publisher) *Adm
 		auditPub: auditPub,
 		now:      func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithCoreCleanupClient configura o cliente interno para limpeza de artefatos de importação no serviço core.
+func (s *AdminService) WithCoreCleanupClient(client domain.CoreImportCleanupClient) *AdminService {
+	s.coreCleanup = client
+	return s
 }
 
 // WithClock sobrescreve o relógio para testes determinísticos.
@@ -606,4 +613,129 @@ func (s *AdminService) ListWebhookDeliveries(ctx context.Context, webhookID stri
 		return nil, fmt.Errorf("%w: webhook_id inválido", domain.ErrValidation)
 	}
 	return s.repo.ListWebhookDeliveries(ctx, webhookID, limit)
+}
+
+// ListImports lista jobs de importação de todos os workspaces com filtros e paginação.
+func (s *AdminService) ListImports(ctx context.Context, filter domain.ListAdminImportsFilter) (*domain.AdminImportList, error) {
+	if wsID := strings.TrimSpace(filter.WorkspaceID); wsID != "" {
+		if !isUUID(wsID) {
+			return nil, fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+		}
+		filter.WorkspaceID = wsID
+	}
+	if st := strings.TrimSpace(filter.Status); st != "" {
+		if !isValidImportStatus(st) {
+			return nil, fmt.Errorf("%w: status de importação inválido", domain.ErrValidation)
+		}
+		filter.Status = st
+	}
+	filter.Query = strings.TrimSpace(filter.Query)
+	if filter.Limit <= 0 {
+		filter.Limit = 50
+	} else if filter.Limit > 200 {
+		filter.Limit = 200
+	}
+	if filter.Offset < 0 {
+		filter.Offset = 0
+	}
+	return s.repo.ListAdminImports(ctx, filter)
+}
+
+// CancelImport cancela um job de importação pendente ou em processamento e registra auditoria.
+func (s *AdminService) CancelImport(ctx context.Context, actorUserID, correlationID, jobID string) (*domain.CancelAdminImportResult, error) {
+	if !isUUID(jobID) {
+		return nil, fmt.Errorf("%w: job_id inválido", domain.ErrValidation)
+	}
+
+	job, err := s.repo.GetAdminImportJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	if job.Status != domain.ImportStatusPending && job.Status != domain.ImportStatusProcessing {
+		return nil, fmt.Errorf("%w: somente importações pendentes ou em processamento podem ser canceladas", domain.ErrConflict)
+	}
+
+	res, err := s.repo.CancelAdminImportJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+
+	s.publishAudit(actorUserID, correlationID, res.Job.WorkspaceID, "import_job", jobID, "admin.import.cancel", map[string]any{
+		"batch_id":     res.Job.BatchID,
+		"filename":     res.Job.Filename,
+		"owner_id":     res.Job.OwnerID,
+		"batch_status": res.BatchStatus,
+	})
+	return res, nil
+}
+
+// DeleteImport aciona a limpeza de artefatos no serviço core, remove o registro do job e registra auditoria.
+func (s *AdminService) DeleteImport(ctx context.Context, actorUserID, correlationID, jobID string, deleteDocument bool) (*domain.DeleteAdminImportResult, error) {
+	if !isUUID(jobID) {
+		return nil, fmt.Errorf("%w: job_id inválido", domain.ErrValidation)
+	}
+
+	job, err := s.repo.GetAdminImportJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	if job.Status == domain.ImportStatusProcessing {
+		return nil, fmt.Errorf("%w: cancele a importação antes de excluí-la enquanto estiver em processamento", domain.ErrConflict)
+	}
+	if s.coreCleanup == nil {
+		return nil, fmt.Errorf("%w: serviço de limpeza interna não configurado", domain.ErrUpstream)
+	}
+
+	docID := ""
+	if job.DocumentID != nil {
+		docID = strings.TrimSpace(*job.DocumentID)
+	}
+
+	storageDeleted, documentDeleted, err := s.coreCleanup.CleanupImportArtifacts(
+		ctx,
+		actorUserID,
+		correlationID,
+		job.WorkspaceID,
+		job.ID,
+		job.StorageKey,
+		docID,
+		deleteDocument,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", domain.ErrUpstream, err)
+	}
+
+	if err := s.repo.DeleteAdminImportJob(ctx, jobID); err != nil {
+		return nil, err
+	}
+
+	s.publishAudit(actorUserID, correlationID, job.WorkspaceID, "import_job", jobID, "admin.import.delete", map[string]any{
+		"batch_id":         job.BatchID,
+		"filename":         job.Filename,
+		"owner_id":         job.OwnerID,
+		"document_id":      docID,
+		"delete_document":  deleteDocument,
+		"storage_deleted":  storageDeleted,
+		"document_deleted": documentDeleted,
+	})
+
+	return &domain.DeleteAdminImportResult{
+		Deleted:         true,
+		JobID:           job.ID,
+		StorageDeleted:  storageDeleted,
+		DocumentDeleted: documentDeleted,
+	}, nil
+}
+
+func isValidImportStatus(status string) bool {
+	switch status {
+	case domain.ImportStatusPending,
+		domain.ImportStatusProcessing,
+		domain.ImportStatusCompleted,
+		domain.ImportStatusError,
+		domain.ImportStatusCancelled:
+		return true
+	default:
+		return false
+	}
 }

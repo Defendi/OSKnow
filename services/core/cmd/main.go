@@ -205,6 +205,7 @@ func main() {
 	prodHandler := presentation.NewProductivityHandler(prodSvc, logger)
 	portHandler := presentation.NewPortabilityHandler(exportSvc, shareSvc, logger)
 	ecoHandler := presentation.NewEcosystemHandler(webhookSvc, scheduleSvc, logger)
+	internalImportsHandler := presentation.NewInternalImportsHandler(libSvc, logger)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
@@ -216,17 +217,18 @@ func main() {
 	}
 
 	router := presentation.NewRouter(checks, presentation.RouterHandlers{
-		Workspace:      wsHandler,
-		Knowledge:      kHandler,
-		Document:       docHandler,
-		Capture:        capHandler,
-		Library:        libHandler,
-		Quota:          qHandler,
-		Template:       tplHandler,
-		Productivity:   prodHandler,
-		Portability:    portHandler,
-		Ecosystem:      ecoHandler,
-		AuditPublisher: auditPub,
+		Workspace:       wsHandler,
+		Knowledge:       kHandler,
+		Document:        docHandler,
+		Capture:         capHandler,
+		Library:         libHandler,
+		Quota:           qHandler,
+		Template:        tplHandler,
+		Productivity:    prodHandler,
+		Portability:     portHandler,
+		Ecosystem:       ecoHandler,
+		InternalImports: internalImportsHandler,
+		AuditPublisher:  auditPub,
 	}, logger)
 
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {

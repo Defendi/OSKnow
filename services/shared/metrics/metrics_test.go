@@ -69,6 +69,82 @@ func TestRegistry_MetricsFormatAndErrorTracking(t *testing.T) {
 	}
 }
 
+func TestRegistry_ErrorsCountOnly5xx(t *testing.T) {
+	reg := NewRegistry("core")
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", reg.Handler())
+	mux.HandleFunc("/api/v1/ok", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/api/v1/bad-request", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	mux.HandleFunc("/api/v1/unauthorized", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	mux.HandleFunc("/api/v1/not-found", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("/api/v1/internal-error", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	mux.HandleFunc("/api/v1/unavailable", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+
+	handler := reg.Middleware(mux)
+
+	paths := []string{
+		"/api/v1/ok",
+		"/api/v1/bad-request",
+		"/api/v1/unauthorized",
+		"/api/v1/not-found",
+		"/api/v1/internal-error",
+		"/api/v1/unavailable",
+	}
+	for _, p := range paths {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+	}
+
+	mReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mRec := httptest.NewRecorder()
+	handler.ServeHTTP(mRec, mReq)
+
+	body := mRec.Body.String()
+
+	expected := []string{
+		`# HELP http_errors_total Total number of HTTP server error responses (5xx).`,
+		`http_requests_total{service="core",method="GET",route="/api/v1/ok",status="200",status_class="2xx"} 1`,
+		`http_requests_total{service="core",method="GET",route="/api/v1/bad-request",status="400",status_class="4xx"} 1`,
+		`http_requests_total{service="core",method="GET",route="/api/v1/unauthorized",status="401",status_class="4xx"} 1`,
+		`http_requests_total{service="core",method="GET",route="/api/v1/not-found",status="404",status_class="4xx"} 1`,
+		`http_requests_total{service="core",method="GET",route="/api/v1/internal-error",status="500",status_class="5xx"} 1`,
+		`http_requests_total{service="core",method="GET",route="/api/v1/unavailable",status="503",status_class="5xx"} 1`,
+		`http_errors_total{service="core",method="GET",route="/api/v1/internal-error",status="500",status_class="5xx"} 1`,
+		`http_errors_total{service="core",method="GET",route="/api/v1/unavailable",status="503",status_class="5xx"} 1`,
+	}
+	for _, sub := range expected {
+		if !strings.Contains(body, sub) {
+			t.Errorf("métrica esperada ausente: %q\nbody:\n%s", sub, body)
+		}
+	}
+
+	forbidden := []string{
+		`http_errors_total{service="core",method="GET",route="/api/v1/bad-request"`,
+		`http_errors_total{service="core",method="GET",route="/api/v1/unauthorized"`,
+		`http_errors_total{service="core",method="GET",route="/api/v1/not-found"`,
+		`http_errors_total{service="core",method="GET",route="/api/v1/ok"`,
+	}
+	for _, sub := range forbidden {
+		if strings.Contains(body, sub) {
+			t.Errorf("métrica 4xx/2xx não deveria aparecer em http_errors_total: %q\nbody:\n%s", sub, body)
+		}
+	}
+}
+
 func TestNormalizeRoute_LowCardinalityAndNoPII(t *testing.T) {
 	cases := []struct {
 		in   string

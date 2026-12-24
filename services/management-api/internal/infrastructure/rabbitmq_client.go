@@ -26,18 +26,42 @@ type RabbitMQClient struct {
 	user          string
 	pass          string
 	amqpURL       string
+	vhost         string
 	httpClient    *http.Client
 }
 
 // NewRabbitMQClient cria um cliente RabbitMQ configurado para HTTP Management API e AMQP.
 func NewRabbitMQClient(managementURL, user, pass, amqpURL string) *RabbitMQClient {
+	trimmedAMQP := strings.TrimSpace(amqpURL)
 	return &RabbitMQClient{
 		managementURL: strings.TrimRight(strings.TrimSpace(managementURL), "/"),
 		user:          strings.TrimSpace(user),
 		pass:          pass,
-		amqpURL:       strings.TrimSpace(amqpURL),
+		amqpURL:       trimmedAMQP,
+		vhost:         extractVhost(trimmedAMQP),
 		httpClient:    &http.Client{Timeout: 3 * time.Second},
 	}
+}
+
+// extractVhost extrai o vhost da URI AMQP, retornando "/" como fallback seguro.
+func extractVhost(amqpURL string) string {
+	trimmed := strings.TrimSpace(amqpURL)
+	if trimmed == "" {
+		return "/"
+	}
+	uri, err := amqp.ParseURI(trimmed)
+	if err != nil || uri.Vhost == "" {
+		return "/"
+	}
+	return uri.Vhost
+}
+
+func (c *RabbitMQClient) encodedVhost() string {
+	vhost := c.vhost
+	if vhost == "" {
+		vhost = "/"
+	}
+	return url.PathEscape(vhost)
 }
 
 type rabbitQueueAPIItem struct {
@@ -57,13 +81,14 @@ type rabbitGetMessage struct {
 	} `json:"properties"`
 }
 
-// ListQueues consulta GET /api/queues/%2F no RabbitMQ Management API.
+// ListQueues consulta GET /api/queues/{vhost} no RabbitMQ Management API.
 func (c *RabbitMQClient) ListQueues(ctx context.Context) ([]domain.QueueStatus, error) {
 	if c.managementURL == "" {
 		return nil, errors.New("RABBITMQ_MANAGEMENT_URL não configurada")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.managementURL+"/api/queues/%2F", nil)
+	endpoint := fmt.Sprintf("%s/api/queues/%s", c.managementURL, c.encodedVhost())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +142,7 @@ func (c *RabbitMQClient) PeekDLQ(ctx context.Context, queue string, limit int) (
 		return nil, err
 	}
 
-	endpoint := fmt.Sprintf("%s/api/queues/%%2F/%s/get", c.managementURL, url.PathEscape(queue))
+	endpoint := fmt.Sprintf("%s/api/queues/%s/%s/get", c.managementURL, c.encodedVhost(), url.PathEscape(queue))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
@@ -244,7 +269,7 @@ func (c *RabbitMQClient) reprocessViaHTTP(ctx context.Context, queue, targetQueu
 		return 0, err
 	}
 
-	endpoint := fmt.Sprintf("%s/api/queues/%%2F/%s/get", c.managementURL, url.PathEscape(queue))
+	endpoint := fmt.Sprintf("%s/api/queues/%s/%s/get", c.managementURL, c.encodedVhost(), url.PathEscape(queue))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return 0, err
@@ -271,7 +296,7 @@ func (c *RabbitMQClient) reprocessViaHTTP(ctx context.Context, queue, targetQueu
 	}
 
 	reprocessed := 0
-	pubEndpoint := fmt.Sprintf("%s/api/exchanges/%%2F/amq.default/publish", c.managementURL)
+	pubEndpoint := fmt.Sprintf("%s/api/exchanges/%s/amq.default/publish", c.managementURL, c.encodedVhost())
 	for _, msg := range msgs {
 		headers := map[string]any{}
 		for k, v := range msg.Properties.Headers {

@@ -1470,3 +1470,343 @@ func (r *PostgresAdminRepository) ListWebhookDeliveries(ctx context.Context, web
 	}
 	return out, rows.Err()
 }
+
+// computeImportBatchStatus calcula o status consolidado do lote seguindo a tabela de decisão única.
+func computeImportBatchStatus(statuses []string) string {
+	if len(statuses) == 0 {
+		return domain.ImportStatusCompleted
+	}
+
+	allCompleted := true
+	allError := true
+	allCancelled := true
+
+	for _, st := range statuses {
+		if st == domain.ImportStatusPending || st == domain.ImportStatusProcessing {
+			return domain.ImportStatusProcessing
+		}
+		if st != domain.ImportStatusCompleted {
+			allCompleted = false
+		}
+		if st != domain.ImportStatusError {
+			allError = false
+		}
+		if st != domain.ImportStatusCancelled {
+			allCancelled = false
+		}
+	}
+
+	switch {
+	case allCompleted:
+		return domain.ImportStatusCompleted
+	case allError:
+		return domain.ImportStatusError
+	case allCancelled:
+		return domain.ImportStatusCancelled
+	default:
+		return domain.ImportBatchStatusCompletedWithErrors
+	}
+}
+
+const adminImportSelectColumns = `
+	ij.id::text,
+	ij.batch_id::text,
+	ij.workspace_id::text,
+	w.name,
+	ij.notebook_id::text,
+	n.name,
+	ib.created_by::text,
+	u.name,
+	u.email,
+	ij.document_id::text,
+	ij.filename,
+	ij.extension,
+	ij.size_bytes,
+	ij.storage_key,
+	ij.status,
+	ij.error_message,
+	ij.attempts,
+	ij.created_at,
+	ij.updated_at
+`
+
+const adminImportFromJoins = `
+	FROM import_jobs ij
+	INNER JOIN import_batches ib ON ib.id = ij.batch_id AND ib.workspace_id = ij.workspace_id
+	INNER JOIN users u ON u.id = ib.created_by
+	INNER JOIN workspaces w ON w.id = ij.workspace_id
+	INNER JOIN notebooks n ON n.id = ij.notebook_id AND n.workspace_id = ij.workspace_id
+`
+
+func scanAdminImportJob(row pgx.Row) (domain.AdminImportJob, error) {
+	var job domain.AdminImportJob
+	err := row.Scan(
+		&job.ID,
+		&job.BatchID,
+		&job.WorkspaceID,
+		&job.WorkspaceName,
+		&job.NotebookID,
+		&job.NotebookName,
+		&job.OwnerID,
+		&job.OwnerName,
+		&job.OwnerEmail,
+		&job.DocumentID,
+		&job.Filename,
+		&job.Extension,
+		&job.SizeBytes,
+		&job.StorageKey,
+		&job.Status,
+		&job.ErrorMessage,
+		&job.Attempts,
+		&job.CreatedAt,
+		&job.UpdatedAt,
+	)
+	return job, err
+}
+
+// ListAdminImports lista jobs de importação de todos os workspaces com dados do dono, filtros e paginação.
+func (r *PostgresAdminRepository) ListAdminImports(ctx context.Context, filter domain.ListAdminImportsFilter) (*domain.AdminImportList, error) {
+	conditions := make([]string, 0, 3)
+	args := make([]any, 0, 5)
+	argIdx := 1
+
+	if wsID := strings.TrimSpace(filter.WorkspaceID); wsID != "" {
+		conditions = append(conditions, fmt.Sprintf("ij.workspace_id = $%d::uuid", argIdx))
+		args = append(args, wsID)
+		argIdx++
+	}
+	if st := strings.TrimSpace(filter.Status); st != "" {
+		conditions = append(conditions, fmt.Sprintf("ij.status = $%d", argIdx))
+		args = append(args, st)
+		argIdx++
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		conditions = append(conditions, fmt.Sprintf("(ij.filename ILIKE $%d OR u.name ILIKE $%d OR u.email ILIKE $%d)", argIdx, argIdx, argIdx))
+		args = append(args, "%"+q+"%")
+		argIdx++
+	}
+
+	whereClause := ""
+	if len(conditions) > 0 {
+		whereClause = "WHERE " + strings.Join(conditions, " AND ")
+	}
+
+	var total int
+	countSQL := fmt.Sprintf(`SELECT COUNT(*) %s %s`, adminImportFromJoins, whereClause)
+	if err := r.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+		return nil, fmt.Errorf("erro ao contar importações globais: %w", err)
+	}
+
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	} else if limit > 200 {
+		limit = 200
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	listSQL := fmt.Sprintf(`
+		SELECT %s
+		%s
+		%s
+		ORDER BY ij.created_at DESC, ij.id DESC
+		LIMIT $%d OFFSET $%d
+	`, adminImportSelectColumns, adminImportFromJoins, whereClause, argIdx, argIdx+1)
+
+	listArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := r.pool.Query(ctx, listSQL, listArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao listar importações globais: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]domain.AdminImportJob, 0)
+	for rows.Next() {
+		job, err := scanAdminImportJob(rows)
+		if err != nil {
+			return nil, fmt.Errorf("erro ao ler importação global: %w", err)
+		}
+		items = append(items, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("erro ao iterar importações globais: %w", err)
+	}
+
+	return &domain.AdminImportList{
+		Imports: items,
+		Total:   total,
+	}, nil
+}
+
+// GetAdminImportJob retorna os detalhes completos de um job de importação pelo ID.
+func (r *PostgresAdminRepository) GetAdminImportJob(ctx context.Context, jobID string) (*domain.AdminImportJob, error) {
+	query := fmt.Sprintf(`
+		SELECT %s
+		%s
+		WHERE ij.id = $1::uuid
+	`, adminImportSelectColumns, adminImportFromJoins)
+
+	job, err := scanAdminImportJob(r.pool.QueryRow(ctx, query, jobID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("erro ao consultar importação: %w", err)
+	}
+	return &job, nil
+}
+
+// CancelAdminImportJob cancela um job pendente ou em processamento e recalcula o status do lote na mesma transação.
+func (r *PostgresAdminRepository) CancelAdminImportJob(ctx context.Context, jobID string) (*domain.CancelAdminImportResult, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao iniciar transação de cancelamento: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var currentStatus, batchID, workspaceID string
+	err = tx.QueryRow(ctx, `
+		SELECT status, batch_id::text, workspace_id::text
+		FROM import_jobs
+		WHERE id = $1::uuid
+		FOR UPDATE
+	`, jobID).Scan(&currentStatus, &batchID, &workspaceID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("erro ao bloquear job de importação: %w", err)
+	}
+
+	if currentStatus != domain.ImportStatusPending && currentStatus != domain.ImportStatusProcessing {
+		return nil, fmt.Errorf("%w: somente importações pendentes ou em processamento podem ser canceladas", domain.ErrConflict)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE import_jobs
+		SET status = $1, error_message = $2, updated_at = now()
+		WHERE id = $3::uuid
+	`, domain.ImportStatusCancelled, domain.ImportCancelledByAdminMsg, jobID); err != nil {
+		return nil, fmt.Errorf("erro ao cancelar job de importação: %w", err)
+	}
+
+	statuses, err := listBatchJobStatusesTx(ctx, tx, batchID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	batchStatus := computeImportBatchStatus(statuses)
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE import_batches
+		SET status = $1, total_items = $2, updated_at = now()
+		WHERE id = $3::uuid AND workspace_id = $4::uuid
+	`, batchStatus, len(statuses), batchID, workspaceID); err != nil {
+		return nil, fmt.Errorf("erro ao recalcular status do lote de importação: %w", err)
+	}
+
+	selectJobSQL := fmt.Sprintf(`
+		SELECT %s
+		%s
+		WHERE ij.id = $1::uuid
+	`, adminImportSelectColumns, adminImportFromJoins)
+	job, err := scanAdminImportJob(tx.QueryRow(ctx, selectJobSQL, jobID))
+	if err != nil {
+		return nil, fmt.Errorf("erro ao recarregar job cancelado: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("erro ao confirmar cancelamento da importação: %w", err)
+	}
+
+	return &domain.CancelAdminImportResult{
+		Job:         job,
+		BatchStatus: batchStatus,
+	}, nil
+}
+
+// DeleteAdminImportJob remove o job de importação e recalcula ou remove o lote pai na mesma transação.
+func (r *PostgresAdminRepository) DeleteAdminImportJob(ctx context.Context, jobID string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("erro ao iniciar transação de exclusão: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var currentStatus, batchID, workspaceID string
+	err = tx.QueryRow(ctx, `
+		SELECT status, batch_id::text, workspace_id::text
+		FROM import_jobs
+		WHERE id = $1::uuid
+		FOR UPDATE
+	`, jobID).Scan(&currentStatus, &batchID, &workspaceID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		return fmt.Errorf("erro ao bloquear job de importação para exclusão: %w", err)
+	}
+
+	if currentStatus == domain.ImportStatusProcessing {
+		return fmt.Errorf("%w: cancele a importação antes de excluí-la enquanto estiver em processamento", domain.ErrConflict)
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM import_jobs WHERE id = $1::uuid`, jobID); err != nil {
+		return fmt.Errorf("erro ao excluir job de importação: %w", err)
+	}
+
+	statuses, err := listBatchJobStatusesTx(ctx, tx, batchID, workspaceID)
+	if err != nil {
+		return err
+	}
+
+	if len(statuses) == 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM import_batches
+			WHERE id = $1::uuid AND workspace_id = $2::uuid
+		`, batchID, workspaceID); err != nil {
+			return fmt.Errorf("erro ao remover lote de importação vazio: %w", err)
+		}
+	} else {
+		batchStatus := computeImportBatchStatus(statuses)
+		if _, err := tx.Exec(ctx, `
+			UPDATE import_batches
+			SET status = $1, total_items = $2, updated_at = now()
+			WHERE id = $3::uuid AND workspace_id = $4::uuid
+		`, batchStatus, len(statuses), batchID, workspaceID); err != nil {
+			return fmt.Errorf("erro ao recalcular lote após exclusão de job: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("erro ao confirmar exclusão da importação: %w", err)
+	}
+	return nil
+}
+
+func listBatchJobStatusesTx(ctx context.Context, tx pgx.Tx, batchID, workspaceID string) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT status
+		FROM import_jobs
+		WHERE batch_id = $1::uuid AND workspace_id = $2::uuid
+	`, batchID, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao consultar jobs do lote: %w", err)
+	}
+	defer rows.Close()
+
+	statuses := make([]string, 0)
+	for rows.Next() {
+		var st string
+		if err := rows.Scan(&st); err != nil {
+			return nil, fmt.Errorf("erro ao ler status do job do lote: %w", err)
+		}
+		statuses = append(statuses, st)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("erro ao iterar jobs do lote: %w", err)
+	}
+	return statuses, nil
+}

@@ -203,7 +203,7 @@ func (r *Registry) record(method, route string, statusCode int, durationSec floa
 	defer r.mu.Unlock()
 
 	r.requests[reqKey]++
-	if statusCode >= 400 {
+	if statusCode >= 500 {
 		r.errors[reqKey]++
 	}
 
@@ -270,7 +270,7 @@ func (r *Registry) writePrometheus(buf *bytes.Buffer) {
 		return errKeys[i].Status < errKeys[j].Status
 	})
 
-	buf.WriteString("# HELP http_errors_total Total number of HTTP error responses (4xx and 5xx).\n")
+	buf.WriteString("# HELP http_errors_total Total number of HTTP server error responses (5xx).\n")
 	buf.WriteString("# TYPE http_errors_total counter\n")
 	for _, k := range errKeys {
 		fmt.Fprintf(buf,

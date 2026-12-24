@@ -107,6 +107,7 @@ export const DocumentSchema = z.object({
   content_format: z.string().optional().default('markdown'),
   author_user_id: z.string().optional().default(''),
   effective_access: z.string().optional(),
+  has_original: z.boolean().optional(),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });
@@ -130,7 +131,13 @@ export function canEditResource(effectiveAccess?: string): boolean {
   return effectiveAccess === 'Leitura e Edição';
 }
 
-export const ImportJobStatusSchema = z.enum(['pendente', 'processando', 'concluído', 'erro']);
+export const ImportJobStatusSchema = z.enum([
+  'pendente',
+  'processando',
+  'concluído',
+  'erro',
+  'cancelado',
+]);
 export type ImportJobStatus = z.infer<typeof ImportJobStatusSchema>;
 
 export const ImportJobSchema = z.object({
@@ -385,12 +392,18 @@ export const OpsServiceStatusSchema = z.object({
 });
 export type OpsServiceStatus = z.infer<typeof OpsServiceStatusSchema>;
 
-export const OpsQueueStatusSchema = z.object({
-  name: z.string(),
-  messages: z.number().int().optional().default(0),
-  consumers: z.number().int().optional().default(0),
-  dlq: z.boolean().optional().default(false),
-});
+export const OpsQueueStatusSchema = z
+  .object({
+    name: z.string(),
+    messages: z.number().int().optional().default(0),
+    consumers: z.number().int().optional().default(0),
+    is_dlq: z.boolean().optional(),
+    dlq: z.boolean().optional(),
+  })
+  .transform(({ is_dlq, dlq, ...rest }) => ({
+    ...rest,
+    is_dlq: is_dlq ?? dlq ?? false,
+  }));
 export type OpsQueueStatus = z.infer<typeof OpsQueueStatusSchema>;
 
 export const OpsOverviewSchema = z.object({
@@ -866,6 +879,57 @@ export type AdminWebhook = z.infer<typeof AdminWebhookSchema>;
 
 export const RecaptureIntervalSchema = z.enum(['daily', 'weekly', 'monthly']);
 export type RecaptureInterval = z.infer<typeof RecaptureIntervalSchema>;
+
+export const AdminImportJobSchema = z.object({
+  id: z.string(),
+  batch_id: z.string(),
+  workspace_id: z.string(),
+  workspace_name: z.string().optional().default(''),
+  notebook_id: z.string().optional().default(''),
+  notebook_name: z.string().optional().default(''),
+  owner_id: z.string().optional().default(''),
+  owner_name: z.string().optional().default(''),
+  owner_email: z.string().optional().default(''),
+  document_id: z.string().nullable().optional().default(null),
+  filename: z.string(),
+  extension: z.string().optional().default(''),
+  size_bytes: z.number().optional().default(0),
+  status: ImportJobStatusSchema,
+  error_message: z.string().nullable().optional().default(''),
+  attempts: z.number().int().optional().default(0),
+  created_at: z.string(),
+  updated_at: z.string().optional().default(''),
+});
+export type AdminImportJob = z.infer<typeof AdminImportJobSchema>;
+
+export const AdminImportListResponseSchema = z.object({
+  imports: z
+    .array(AdminImportJobSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  total: z.number().int().default(0),
+});
+export type AdminImportListResponse = z.infer<typeof AdminImportListResponseSchema>;
+
+export const CancelAdminImportResultSchema = z.object({
+  job: z.object({
+    id: z.string(),
+    batch_id: z.string().optional(),
+    status: z.string(),
+    error_message: z.string().nullable().optional().default(''),
+  }),
+  batch_status: z.string().optional().default(''),
+});
+export type CancelAdminImportResult = z.infer<typeof CancelAdminImportResultSchema>;
+
+export const DeleteAdminImportResultSchema = z.object({
+  deleted: z.boolean().default(true),
+  job_id: z.string(),
+  storage_deleted: z.boolean().optional().default(false),
+  document_deleted: z.boolean().optional().default(false),
+});
+export type DeleteAdminImportResult = z.infer<typeof DeleteAdminImportResultSchema>;
 
 export const DocumentURLScheduleSchema = z.object({
   id: z.string(),

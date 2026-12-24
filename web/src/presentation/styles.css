@@ -755,6 +755,12 @@ textarea {
   color: var(--status-danger);
 }
 
+.badge-status-cancelado {
+  background-color: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
 .batch-bar {
   display: flex;
   flex-wrap: wrap;

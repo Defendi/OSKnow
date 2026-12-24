@@ -246,6 +246,8 @@ func TestOpsOverview_AggregatesMetricsAndQueues(t *testing.T) {
 			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 			_, _ = w.Write([]byte(`# TYPE http_requests_total counter
 http_requests_total{service="core",method="GET",route="/api/v1/workspaces",status="200",status_class="2xx"} 10
+http_requests_total{service="core",method="GET",route="/api/v1/workspaces/:id",status="404",status_class="4xx"} 5
+http_errors_total{service="core",method="GET",route="/api/v1/workspaces/:id",status="404",status_class="4xx"} 5
 http_errors_total{service="core",method="POST",route="/api/v1/workspaces",status="500",status_class="5xx"} 2
 http_request_duration_seconds_sum{service="core",method="GET",route="/api/v1/workspaces"} 0.5
 http_request_duration_seconds_count{service="core",method="GET",route="/api/v1/workspaces"} 10
@@ -285,8 +287,12 @@ http_request_duration_seconds_count{service="core",method="GET",route="/api/v1/w
 	if err := json.Unmarshal(rec.Body.Bytes(), &overview); err != nil {
 		t.Fatalf("JSON inválido: %v", err)
 	}
-	if len(overview.Services) != 1 || overview.Services[0].RequestsTotal != 10 || overview.Services[0].ErrorsTotal != 2 {
+	if len(overview.Services) != 1 || overview.Services[0].RequestsTotal != 15 || overview.Services[0].ErrorsTotal != 2 {
 		t.Fatalf("métricas agregadas inesperadas: %+v", overview.Services)
+	}
+	wantRate := 2.0 / 15.0
+	if diff := overview.Services[0].ErrorRate - wantRate; diff < -0.0001 || diff > 0.0001 {
+		t.Fatalf("error_rate inesperado: obtido %.6f, esperava %.6f", overview.Services[0].ErrorRate, wantRate)
 	}
 	if len(overview.Queues) != 2 || !overview.Queues[1].IsDLQ {
 		t.Fatalf("filas inesperadas: %+v", overview.Queues)

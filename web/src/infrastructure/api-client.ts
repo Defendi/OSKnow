@@ -5,6 +5,8 @@ import {
   APIKeySchema,
   type AdminConnection,
   AdminConnectionSchema,
+  type AdminImportListResponse,
+  AdminImportListResponseSchema,
   type AdminQuotaItem,
   AdminQuotaItemSchema,
   type AdminUser,
@@ -19,6 +21,8 @@ import {
   AdminWorkspaceSchema,
   type AuthProviders,
   AuthProvidersSchema,
+  type CancelAdminImportResult,
+  CancelAdminImportResultSchema,
   type Collection,
   CollectionSchema,
   type CreateConnectionResult,
@@ -31,6 +35,8 @@ import {
   DLQInspectResponseSchema,
   type DLQReprocessResult,
   DLQReprocessResultSchema,
+  type DeleteAdminImportResult,
+  DeleteAdminImportResultSchema,
   type DocumentAttachment,
   DocumentAttachmentSchema,
   type DocumentBacklinksResult,
@@ -1697,6 +1703,45 @@ export class ApiClient {
       }),
     );
     return data.deliveries;
+  }
+
+  public listAdminImports(params?: {
+    q?: string;
+    status?: string;
+    workspace_id?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<AdminImportListResponse> {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.workspace_id) qs.set('workspace_id', params.workspace_id);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return this.request(`/api/v1/admin/imports${suffix}`, AdminImportListResponseSchema);
+  }
+
+  public cancelAdminImport(jobId: string): Promise<CancelAdminImportResult> {
+    return this.request(
+      `/api/v1/admin/imports/${encodeURIComponent(jobId)}/cancel`,
+      CancelAdminImportResultSchema,
+      { method: 'POST' },
+    );
+  }
+
+  public deleteAdminImport(
+    jobId: string,
+    deleteDocument = false,
+  ): Promise<DeleteAdminImportResult> {
+    const qs = new URLSearchParams({
+      delete_document: deleteDocument ? 'true' : 'false',
+    });
+    return this.request(
+      `/api/v1/admin/imports/${encodeURIComponent(jobId)}?${qs.toString()}`,
+      DeleteAdminImportResultSchema,
+      { method: 'DELETE' },
+    );
   }
 }
 

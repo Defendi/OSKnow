@@ -178,15 +178,15 @@ export function buildOpsModal(props: OpsModalProps): HTMLElement {
 
     const tdType = document.createElement('td');
     const typeBadge = document.createElement('span');
-    typeBadge.className = `badge ${q.dlq ? 'badge-status-erro' : 'badge-neutral'}`;
-    typeBadge.textContent = q.dlq ? 'DLQ' : 'Principal';
+    typeBadge.className = `badge ${q.is_dlq ? 'badge-status-erro' : 'badge-neutral'}`;
+    typeBadge.textContent = q.is_dlq ? 'DLQ' : 'Principal';
     tdType.appendChild(typeBadge);
 
     const tdAct = document.createElement('td');
     tdAct.style.display = 'flex';
     tdAct.style.gap = '0.35rem';
 
-    if (q.dlq) {
+    if (q.is_dlq) {
       const inspectBtn = document.createElement('button');
       inspectBtn.type = 'button';
       inspectBtn.className = 'btn btn-secondary btn-sm';

@@ -520,3 +520,71 @@ func splitNormalizedLines(text string) []string {
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	return strings.Split(normalized, "\n")
 }
+
+// CleanupImportArtifacts remove de forma idempotente o arquivo original, derivados processados e,
+// opcionalmente, o documento gerado no banco de dados.
+func (s *LibraryService) CleanupImportArtifacts(ctx context.Context, req domain.ImportCleanupRequest) (*domain.ImportCleanupResult, error) {
+	wsID := strings.TrimSpace(req.WorkspaceID)
+	jobID := strings.TrimSpace(req.JobID)
+	docID := strings.TrimSpace(req.DocumentID)
+	storageKey := strings.TrimSpace(req.StorageKey)
+
+	if !IsValidUUID(wsID) {
+		return nil, fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+	}
+	if !IsValidUUID(jobID) {
+		return nil, fmt.Errorf("%w: job_id inválido", domain.ErrValidation)
+	}
+	if docID != "" && !IsValidUUID(docID) {
+		return nil, fmt.Errorf("%w: document_id inválido", domain.ErrValidation)
+	}
+
+	deletable, ok := s.storage.(storage.DeletableStorageAdapter)
+	if !ok {
+		return nil, errors.New("adaptador de storage não suporta remoção de artefatos")
+	}
+
+	if storageKey != "" {
+		if !strings.HasPrefix(storageKey, wsID+"/") {
+			return nil, fmt.Errorf("%w: storage_key não pertence ao workspace informado", domain.ErrValidation)
+		}
+		if err := deletable.Delete(ctx, storageKey); err != nil {
+			if errors.Is(err, storage.ErrInvalidStorageKey) {
+				return nil, fmt.Errorf("%w: storage_key inválido", domain.ErrValidation)
+			}
+			return nil, fmt.Errorf("falha ao remover arquivo original da importação: %w", err)
+		}
+	}
+
+	processedPrefix := wsID + "/processed/" + jobID
+	if err := deletable.DeletePrefix(ctx, processedPrefix); err != nil {
+		if errors.Is(err, storage.ErrInvalidStorageKey) {
+			return nil, fmt.Errorf("%w: prefixo de artefatos inválido", domain.ErrValidation)
+		}
+		return nil, fmt.Errorf("falha ao remover artefatos processados da importação: %w", err)
+	}
+
+	documentDeleted := false
+	if req.DeleteDocument && docID != "" {
+		if hardDeleter, ok := s.docRepo.(domain.DocumentHardDeleter); ok {
+			deleted, err := hardDeleter.HardDeleteDocument(ctx, wsID, docID)
+			if err != nil {
+				return nil, fmt.Errorf("falha ao excluir documento gerado: %w", err)
+			}
+			documentDeleted = deleted
+		} else {
+			if err := s.docRepo.SoftDeleteDocument(ctx, wsID, docID); err != nil {
+				if !errors.Is(err, domain.ErrNotFound) {
+					return nil, fmt.Errorf("falha ao excluir documento gerado: %w", err)
+				}
+			} else {
+				documentDeleted = true
+			}
+		}
+	}
+
+	return &domain.ImportCleanupResult{
+		StorageDeleted:  true,
+		DocumentDeleted: documentDeleted,
+	}, nil
+}

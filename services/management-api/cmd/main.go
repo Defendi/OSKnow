@@ -57,7 +57,8 @@ func main() {
 		defer pool.Close()
 		adminChecker = infrastructure.NewPostgresAdminChecker(pool)
 		adminRepo := infrastructure.NewPostgresAdminRepository(pool)
-		adminService = application.NewAdminService(adminRepo, auditPub)
+		coreCleanupClient := infrastructure.NewCoreInternalClient(cfg.Require("CORE_SERVICE_URL"), nil)
+		adminService = application.NewAdminService(adminRepo, auditPub).WithCoreCleanupClient(coreCleanupClient)
 	}
 
 	rabbitClient := infrastructure.NewRabbitMQClient(

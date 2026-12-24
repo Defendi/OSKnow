@@ -17,6 +17,7 @@ type Document struct {
 	ContentFormat   string     `json:"content_format"`
 	AuthorUserID    string     `json:"author_user_id"`
 	EffectiveAccess string     `json:"effective_access,omitempty"`
+	HasOriginal     bool       `json:"has_original"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 	DeletedAt       *time.Time `json:"deleted_at,omitempty"`
