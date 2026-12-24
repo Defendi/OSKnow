@@ -5,6 +5,13 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.0.3] - 2026-12-23
+
+### Added
+
+#### Exibição da Versão na Tela de Login (`OSK-57`)
+- **Versão dinâmica no rodapé do login (`web`):** injeção da versão da aplicação em tempo de build via Vite (`web/vite.config.ts`, `web/vitest.config.ts`, `web/src/vite-env.d.ts` e `web/package.json`) e exibição discreta no rodapé da tela de autenticação (`web/src/presentation/login-view.ts` e `web/src/presentation/styles.css`), acompanhada de cobertura em testes unitários (`web/tests/unit/login-view.test.ts`).
+
 ## [1.0.2] - 2026-12-23
 
 ### Added

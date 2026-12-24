@@ -301,7 +301,15 @@ export function renderLoginView(options: LoginViewOptions): void {
       card.appendChild(switchBox);
     }
 
-    shell.appendChild(card);
+    const footer = document.createElement('footer');
+    footer.className = 'login-footer';
+    const versionEl = document.createElement('span');
+    versionEl.className = 'login-version mono';
+    versionEl.setAttribute('data-testid', 'login-version');
+    versionEl.textContent = `OSKnow v${__APP_VERSION__}`;
+    footer.appendChild(versionEl);
+
+    shell.append(card, footer);
     container.appendChild(shell);
   };
 
