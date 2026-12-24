@@ -29,6 +29,12 @@ var (
 	ErrLLDAPUnavailable = errors.New("diretório LLDAP temporariamente indisponível")
 	// ErrLLDAPDisabled indica que a autenticação LLDAP está desabilitada na instância.
 	ErrLLDAPDisabled = errors.New("autenticação LLDAP não habilitada")
+	// ErrLocalAuthDisabled indica que o login local está desabilitado na instância.
+	ErrLocalAuthDisabled = errors.New("autenticação local desabilitada")
+	// ErrLocalRegistrationDisabled indica que o auto-cadastro local está desabilitado na instância.
+	ErrLocalRegistrationDisabled = errors.New("cadastro local desabilitado")
+	// ErrGoogleAuthDisabled indica que a autenticação Google está desabilitada na instância.
+	ErrGoogleAuthDisabled = errors.New("autenticação Google desabilitada")
 	// ErrUserNotFound indica que o usuário solicitado não foi encontrado.
 	ErrUserNotFound = errors.New("usuário não encontrado")
 	// ErrPasswordManagedBySSO indica tentativa de alterar senha em conta autenticada por provedor SSO.

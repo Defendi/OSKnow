@@ -59,6 +59,11 @@ func main() {
 	})
 	authService := application.NewAuthService(repo, hasher, tokens).WithOAuth(googleProvider, cfg.Require("SESSION_SECRET"))
 
+	localAuthEnabled := parseBoolEnv("LOCAL_AUTH_ENABLED", true)
+	localRegEnabled := parseBoolEnv("LOCAL_REGISTRATION_ENABLED", true)
+	googleAuthEnabled := parseBoolEnv("GOOGLE_AUTH_ENABLED", strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")) != "")
+	authService.WithAuthFlags(localAuthEnabled, localRegEnabled, googleAuthEnabled)
+
 	lldapURL := strings.TrimSpace(os.Getenv("LLDAP_URL"))
 	lldapEnabledEnv := strings.TrimSpace(os.Getenv("LLDAP_ENABLED"))
 	lldapEnabled := strings.EqualFold(lldapEnabledEnv, "true") || (lldapEnabledEnv == "" && lldapURL != "")
@@ -119,5 +124,17 @@ func main() {
 	if err := httpx.ServeWithGracefulShutdown(cfg.Port, router, logger); err != nil {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
+	}
+}
+
+func parseBoolEnv(key string, fallback bool) bool {
+	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch raw {
+	case "true", "1", "yes", "on":
+		return true
+	case "false", "0", "no", "off":
+		return false
+	default:
+		return fallback
 	}
 }

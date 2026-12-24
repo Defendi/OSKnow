@@ -17,6 +17,13 @@ from src.indexing.worker import IndexingWorker
 from src.logging_utils import configure_logging
 from src.processor import DocumentIngestionProcessor
 from src.repository import PostgresImportJobRepository
+from src.ssrf import SSRFValidator
+from src.url_recapture import (
+    PostgresURLRecaptureRepository,
+    RabbitMQWebhookPublisher,
+    URLRecaptureScheduler,
+)
+from src.webhooks_worker import PostgresWebhookRepository, WebhooksWorker
 from src.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
@@ -63,6 +70,27 @@ def main() -> None:
         queue_name=settings.indexing_queue_name,
     )
 
+    ssrf_validator = SSRFValidator(allowlist_csv=settings.ssrf_allowlist)
+    webhook_repo = PostgresWebhookRepository(settings.database_url)
+    webhooks_worker = WebhooksWorker(
+        repository=webhook_repo,
+        ssrf_validator=ssrf_validator,
+        encryption_key=settings.webhook_secret_encryption_key,
+    )
+    webhooks_consumer = RabbitMQConsumer(
+        settings=settings,
+        worker=webhooks_worker,
+        queue_name=settings.webhook_queue_name,
+    )
+    recapture_scheduler = URLRecaptureScheduler(
+        repository=PostgresURLRecaptureRepository(settings.database_url),
+        ssrf_validator=ssrf_validator,
+        webhook_publisher=RabbitMQWebhookPublisher(
+            settings.rabbitmq_url, settings.webhook_queue_name
+        ),
+        poll_seconds=settings.url_recapture_poll_seconds,
+    )
+
     ingestion_thread = threading.Thread(
         target=ingestion_consumer.run_forever,
         name="rabbitmq-ingestion-consumer",
@@ -73,13 +101,27 @@ def main() -> None:
         name="rabbitmq-indexing-consumer",
         daemon=True,
     )
+    webhooks_thread = threading.Thread(
+        target=webhooks_consumer.run_forever,
+        name="rabbitmq-webhooks-consumer",
+        daemon=True,
+    )
+    recapture_thread = threading.Thread(
+        target=recapture_scheduler.run_forever,
+        name="url-recapture-scheduler",
+        daemon=True,
+    )
     ingestion_thread.start()
     indexing_thread.start()
+    webhooks_thread.start()
+    recapture_thread.start()
 
     def _shutdown_handler(signum: int, _frame: object) -> None:
         logger.info("shutdown_signal_received", extra={"signal": signum})
         ingestion_consumer.stop()
         indexing_consumer.stop()
+        webhooks_consumer.stop()
+        recapture_scheduler.stop()
 
     signal.signal(signal.SIGTERM, _shutdown_handler)
     signal.signal(signal.SIGINT, _shutdown_handler)
@@ -96,8 +138,12 @@ def main() -> None:
     finally:
         ingestion_consumer.stop()
         indexing_consumer.stop()
+        webhooks_consumer.stop()
+        recapture_scheduler.stop()
         ingestion_thread.join(timeout=5.0)
         indexing_thread.join(timeout=5.0)
+        webhooks_thread.join(timeout=5.0)
+        recapture_thread.join(timeout=5.0)
 
 
 if __name__ == "__main__":

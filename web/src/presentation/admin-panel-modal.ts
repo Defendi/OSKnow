@@ -2,15 +2,24 @@ import type {
   AdminConnection,
   AdminQuotaItem,
   AdminUser,
+  AdminWebhook,
   AdminWorkspace,
   AdminWorkspaceMember,
   UsabilityAnalytics,
   UserWorkspaceMembership,
+  WebhookDelivery,
   WorkspaceImpact,
 } from '@/domain/models';
 import type { ApiClient } from '@/infrastructure/api-client';
+import { buildAdminWebhooksPanel } from '@/presentation/webhooks-panel';
 
-export type AdminPanelTab = 'users' | 'quotas' | 'workspaces' | 'connections' | 'usability';
+export type AdminPanelTab =
+  | 'users'
+  | 'quotas'
+  | 'workspaces'
+  | 'connections'
+  | 'webhooks'
+  | 'usability';
 
 export interface AdminPanelState {
   activeTab: AdminPanelTab;
@@ -59,6 +68,11 @@ export interface AdminPanelState {
   usabilityTo: string;
   usabilityWorkspaceId: string;
   usability: UsabilityAnalytics | null;
+
+  // Módulo 6: Webhooks Globais
+  webhooks: AdminWebhook[];
+  selectedWebhookIdForDeliveries: string | null;
+  webhookDeliveries: WebhookDelivery[];
 }
 
 export function createInitialAdminPanelState(): AdminPanelState {
@@ -106,6 +120,10 @@ export function createInitialAdminPanelState(): AdminPanelState {
     usabilityTo: today,
     usabilityWorkspaceId: '',
     usability: null,
+
+    webhooks: [],
+    selectedWebhookIdForDeliveries: null,
+    webhookDeliveries: [],
   };
 }
 
@@ -187,6 +205,7 @@ export function buildAdminPanelModal(props: AdminPanelModalProps): HTMLElement {
     { id: 'quotas', label: 'Cotas', testId: 'admin-tab-quotas' },
     { id: 'workspaces', label: 'Workspaces', testId: 'admin-tab-workspaces' },
     { id: 'connections', label: 'Conexões API/MCP', testId: 'admin-tab-connections' },
+    { id: 'webhooks', label: 'Webhooks', testId: 'admin-tab-webhooks' },
     { id: 'usability', label: 'Usabilidade', testId: 'admin-tab-usability' },
   ];
 
@@ -249,6 +268,28 @@ export function buildAdminPanelModal(props: AdminPanelModalProps): HTMLElement {
       break;
     case 'connections':
       body.appendChild(buildConnectionsTab(api, state, onLoadTab, onRender));
+      break;
+    case 'webhooks':
+      body.appendChild(
+        buildAdminWebhooksPanel({
+          api,
+          webhooks: state.webhooks,
+          selectedWebhookId: state.selectedWebhookIdForDeliveries,
+          deliveries: state.webhookDeliveries,
+          onSelectDeliveries: (webhookId, list) => {
+            state.selectedWebhookIdForDeliveries = webhookId;
+            state.webhookDeliveries = list;
+          },
+          onRefresh: async () => {
+            await onLoadTab('webhooks');
+          },
+          onError: (err) => {
+            state.error = err instanceof Error ? err.message : 'Erro ao atualizar webhooks.';
+            onRender();
+          },
+          onRender,
+        }),
+      );
       break;
     case 'usability':
       body.appendChild(buildUsabilityTab(state, onLoadTab, onRender));

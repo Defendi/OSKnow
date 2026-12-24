@@ -125,9 +125,10 @@ type LLDAPIdentityParams struct {
 
 // AuthProvidersStatus informa quais provedores de autenticação estão habilitados na instância.
 type AuthProvidersStatus struct {
-	Google bool `json:"google"`
-	LLDAP  bool `json:"lldap"`
-	Local  bool `json:"local"`
+	Google            bool `json:"google"`
+	LLDAP             bool `json:"lldap"`
+	Local             bool `json:"local"`
+	LocalRegistration bool `json:"local_registration"`
 }
 
 // UserProfile representa o perfil completo do usuário autenticado retornado por /api/v1/me.

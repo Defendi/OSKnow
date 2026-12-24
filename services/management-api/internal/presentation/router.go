@@ -100,6 +100,12 @@ func NewRouter(checks map[string]health.DependencyCheck, aggregator *application
 
 		// Módulo 5: Usabilidade dos Clientes
 		mux.Handle("GET /api/v1/admin/analytics/usability", guard(h.GetUsabilityAnalytics))
+
+		// Módulo 6: Webhooks Globais
+		mux.Handle("GET /api/v1/admin/webhooks", guard(h.ListWebhooks))
+		mux.Handle("PATCH /api/v1/admin/webhooks/{webhookID}", guard(h.UpdateWebhook))
+		mux.Handle("DELETE /api/v1/admin/webhooks/{webhookID}", guard(h.DeleteWebhook))
+		mux.Handle("GET /api/v1/admin/webhooks/{webhookID}/deliveries", guard(h.ListWebhookDeliveries))
 	}
 
 	return reg.Middleware(mux)

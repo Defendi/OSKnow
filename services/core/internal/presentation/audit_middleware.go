@@ -108,9 +108,40 @@ func classifyCoreOperation(method, path string) (resourceType, resourceID, actio
 		if len(parts) > 0 {
 			resourceID = parts[len(parts)-1]
 		}
+	case strings.Contains(path, "/exports") || strings.HasSuffix(trimmed, "/export"):
+		resourceType = "export"
+		action = "export.execute"
+		if len(parts) >= 5 && parts[3] == "workspaces" {
+			resourceID = parts[4]
+		}
+	case strings.Contains(path, "/share-links") || strings.Contains(path, "/shares"):
+		resourceType = "share_link"
+		switch method {
+		case http.MethodPost:
+			action = "share_link.create"
+		case http.MethodDelete:
+			action = "share_link.revoke"
+		default:
+			action = "share_link." + strings.ToLower(method)
+		}
+		if len(parts) >= 6 && parts[4] == "documents" {
+			resourceID = parts[5]
+		}
 	case strings.Contains(path, "/restore"):
 		resourceType = "document"
 		action = "document.restore"
+	case strings.Contains(path, "/trash") && method == http.MethodDelete, strings.Contains(path, "/permanent") && method == http.MethodDelete:
+		resourceType = "document"
+		action = "document.hard_delete"
+		if len(parts) >= 6 {
+			resourceID = parts[5]
+		}
+	case strings.Contains(path, "/favorite"):
+		resourceType = "document"
+		action = "document.favorite." + strings.ToLower(method)
+		if len(parts) >= 6 && parts[4] == "documents" {
+			resourceID = parts[5]
+		}
 	case strings.Contains(path, "/move"):
 		resourceType = "document"
 		action = "document.move"

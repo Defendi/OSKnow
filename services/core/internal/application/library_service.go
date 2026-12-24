@@ -152,14 +152,20 @@ func (s *LibraryService) DiffDocumentVersions(
 
 	lines, summary := computeLineDiff(vFrom.Content, vTo.Content)
 	return &domain.DocumentDiffResult{
-		DocumentID:   documentID,
-		FromVersion:  fromVersion,
-		ToVersion:    toVersion,
-		FromTitle:    vFrom.Title,
-		ToTitle:      vTo.Title,
-		TitleChanged: vFrom.Title != vTo.Title,
-		Summary:      summary,
-		Lines:        lines,
+		DocumentID:       documentID,
+		FromVersion:      fromVersion,
+		ToVersion:        toVersion,
+		FromTitle:        vFrom.Title,
+		ToTitle:          vTo.Title,
+		TitleChanged:     vFrom.Title != vTo.Title,
+		FromCreatedAt:    vFrom.CreatedAt,
+		ToCreatedAt:      vTo.CreatedAt,
+		FromOrigin:       vFrom.Origin,
+		ToOrigin:         vTo.Origin,
+		FromAuthorUserID: vFrom.AuthorUserID,
+		ToAuthorUserID:   vTo.AuthorUserID,
+		Summary:          summary,
+		Lines:            lines,
 	}, nil
 }
 
@@ -381,65 +387,129 @@ func (s *LibraryService) publishIndexingBestEffort(ctx context.Context, doc doma
 	})
 }
 
+const maxLCSMatrixCells = 2_000_000
+
 func computeLineDiff(fromText, toText string) ([]domain.DiffLine, domain.DiffSummary) {
 	fromLines := splitNormalizedLines(fromText)
 	toLines := splitNormalizedLines(toText)
 
 	n, m := len(fromLines), len(toLines)
-	dp := make([][]int, n+1)
-	for i := range dp {
-		dp[i] = make([]int, m+1)
+	prefixLen := 0
+	for prefixLen < n && prefixLen < m && fromLines[prefixLen] == toLines[prefixLen] {
+		prefixLen++
 	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if fromLines[i] == toLines[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
+
+	suffixLen := 0
+	for suffixLen < (n-prefixLen) && suffixLen < (m-prefixLen) &&
+		fromLines[n-1-suffixLen] == toLines[m-1-suffixLen] {
+		suffixLen++
+	}
+
+	midFrom := fromLines[prefixLen : n-suffixLen]
+	midTo := toLines[prefixLen : m-suffixLen]
+
+	result := make([]domain.DiffLine, 0, n+m)
+	var summary domain.DiffSummary
+
+	// Prefixo comum
+	for idx := 0; idx < prefixLen; idx++ {
+		lf, lt := idx+1, idx+1
+		result = append(result, domain.DiffLine{
+			Type:           "context",
+			LineNumberFrom: &lf,
+			LineNumberTo:   &lt,
+			Content:        fromLines[idx],
+		})
+		summary.Unchanged++
+	}
+
+	mn, mm := len(midFrom), len(midTo)
+	if int64(mn)*int64(mm) > maxLCSMatrixCells {
+		// Guarda de complexidade para documentos muito extensos: emite blocos sem alocar matriz quadrática.
+		for i := 0; i < mn; i++ {
+			lf := prefixLen + i + 1
+			result = append(result, domain.DiffLine{
+				Type:           "removed",
+				LineNumberFrom: &lf,
+				Content:        midFrom[i],
+			})
+			summary.Removed++
+		}
+		for j := 0; j < mm; j++ {
+			lt := prefixLen + j + 1
+			result = append(result, domain.DiffLine{
+				Type:         "added",
+				LineNumberTo: &lt,
+				Content:      midTo[j],
+			})
+			summary.Added++
+		}
+	} else if mn > 0 || mm > 0 {
+		dp := make([][]int, mn+1)
+		for i := range dp {
+			dp[i] = make([]int, mm+1)
+		}
+		for i := mn - 1; i >= 0; i-- {
+			for j := mm - 1; j >= 0; j-- {
+				if midFrom[i] == midTo[j] {
+					dp[i][j] = dp[i+1][j+1] + 1
+				} else if dp[i+1][j] >= dp[i][j+1] {
+					dp[i][j] = dp[i+1][j]
+				} else {
+					dp[i][j] = dp[i][j+1]
+				}
+			}
+		}
+
+		i, j := 0, 0
+		for i < mn || j < mm {
+			if i < mn && j < mm && midFrom[i] == midTo[j] {
+				lf, lt := prefixLen+i+1, prefixLen+j+1
+				result = append(result, domain.DiffLine{
+					Type:           "context",
+					LineNumberFrom: &lf,
+					LineNumberTo:   &lt,
+					Content:        midFrom[i],
+				})
+				summary.Unchanged++
+				i++
+				j++
+			} else if j < mm && (i == mn || dp[i][j+1] >= dp[i+1][j]) {
+				lt := prefixLen + j + 1
+				result = append(result, domain.DiffLine{
+					Type:         "added",
+					LineNumberTo: &lt,
+					Content:      midTo[j],
+				})
+				summary.Added++
+				j++
 			} else {
-				dp[i][j] = dp[i][j+1]
+				lf := prefixLen + i + 1
+				result = append(result, domain.DiffLine{
+					Type:           "removed",
+					LineNumberFrom: &lf,
+					Content:        midFrom[i],
+				})
+				summary.Removed++
+				i++
 			}
 		}
 	}
 
-	var result []domain.DiffLine
-	var summary domain.DiffSummary
-	i, j := 0, 0
-	for i < n || j < m {
-		if i < n && j < m && fromLines[i] == toLines[j] {
-			lf, lt := i+1, j+1
-			result = append(result, domain.DiffLine{
-				Type:           "context",
-				LineNumberFrom: &lf,
-				LineNumberTo:   &lt,
-				Content:        fromLines[i],
-			})
-			summary.Unchanged++
-			i++
-			j++
-		} else if j < m && (i == n || dp[i][j+1] >= dp[i+1][j]) {
-			lt := j + 1
-			result = append(result, domain.DiffLine{
-				Type:         "added",
-				LineNumberTo: &lt,
-				Content:      toLines[j],
-			})
-			summary.Added++
-			j++
-		} else {
-			lf := i + 1
-			result = append(result, domain.DiffLine{
-				Type:           "removed",
-				LineNumberFrom: &lf,
-				Content:        fromLines[i],
-			})
-			summary.Removed++
-			i++
-		}
+	// Sufixo comum
+	for sIdx := 0; sIdx < suffixLen; sIdx++ {
+		fromIdx := n - suffixLen + sIdx
+		toIdx := m - suffixLen + sIdx
+		lf, lt := fromIdx+1, toIdx+1
+		result = append(result, domain.DiffLine{
+			Type:           "context",
+			LineNumberFrom: &lf,
+			LineNumberTo:   &lt,
+			Content:        fromLines[fromIdx],
+		})
+		summary.Unchanged++
 	}
-	if result == nil {
-		result = []domain.DiffLine{}
-	}
+
 	return result, summary
 }
 

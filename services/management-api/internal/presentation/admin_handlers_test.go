@@ -130,6 +130,62 @@ func (m *mockAdminRepo) GetUsabilityAnalytics(_ context.Context, filter domain.U
 	}, nil
 }
 
+func (m *mockAdminRepo) ListWebhooks(_ context.Context, _ domain.ListAdminWebhooksFilter) ([]domain.AdminWebhook, error) {
+	status := 200
+	now := time.Now().UTC()
+	return []domain.AdminWebhook{
+		{
+			ID:                 "55555555-5555-4555-8555-555555555555",
+			WorkspaceID:        hdlWSID,
+			WorkspaceName:      "WS",
+			Name:               "Global Hook",
+			TargetURL:          "https://hooks.example.com/osknow",
+			SecretPrefix:       "whsec_123456",
+			Events:             []string{"document.created"},
+			IsActive:           true,
+			LastDeliveryStatus: &status,
+			LastDeliveredAt:    &now,
+			CreatedAt:          now,
+		},
+	}, nil
+}
+
+func (m *mockAdminRepo) UpdateWebhook(_ context.Context, webhookID string, input domain.UpdateAdminWebhookInput) (*domain.AdminWebhook, error) {
+	active := true
+	if input.IsActive != nil {
+		active = *input.IsActive
+	}
+	return &domain.AdminWebhook{
+		ID:            webhookID,
+		WorkspaceID:   hdlWSID,
+		WorkspaceName: "WS",
+		Name:          "Global Hook",
+		TargetURL:     "https://hooks.example.com/osknow",
+		SecretPrefix:  "whsec_123456",
+		Events:        []string{"document.created"},
+		IsActive:      active,
+	}, nil
+}
+
+func (m *mockAdminRepo) DeleteWebhook(_ context.Context, _ string) error {
+	return nil
+}
+
+func (m *mockAdminRepo) ListWebhookDeliveries(_ context.Context, webhookID string, _ int) ([]domain.AdminWebhookDelivery, error) {
+	return []domain.AdminWebhookDelivery{
+		{
+			ID:          "66666666-6666-4666-8666-666666666666",
+			WebhookID:   webhookID,
+			WorkspaceID: hdlWSID,
+			EventType:   "document.created",
+			StatusCode:  200,
+			Attempt:     1,
+			DurationMs:  42,
+			DeliveredAt: time.Now().UTC(),
+		},
+	}, nil
+}
+
 func TestAdminHandlers_RBACAndAllFiveModules(t *testing.T) {
 	adminSvc := application.NewAdminService(&mockAdminRepo{}, nil)
 	router := NewRouter(nil, nil, OpsRouterConfig{

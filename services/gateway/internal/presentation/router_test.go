@@ -1286,3 +1286,72 @@ func TestGateway_MeProfileRoutes_RequiresHumanSessionAndProxiesToAuth(t *testing
 		t.Fatalf("proxy /api/v1/me inesperado: hits=%d userID=%q path=%q", authHits, lastUserID, lastPath)
 	}
 }
+
+func TestGateway_PublicShareRoutes_NoSessionAndNoIndex(t *testing.T) {
+	authSrv := httptest.NewServer(http.NotFoundHandler())
+	defer authSrv.Close()
+
+	var coreHits int
+	var spoofedUserSeen string
+	coreSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		coreHits++
+		spoofedUserSeen = r.Header.Get(HeaderUserID)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"document":{"title":"Nota Pública"}}`))
+	}))
+	defer coreSrv.Close()
+
+	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html><body>share-spa</body></html>"))
+	}))
+	defer webSrv.Close()
+
+	router, err := NewRouter(RouterConfig{
+		AuthServiceURL:   authSrv.URL,
+		CoreServiceURL:   coreSrv.URL,
+		WebBackofficeURL: webSrv.URL,
+		SessionValidator: infrastructure.NewAuthClient(authSrv.URL, time.Second),
+		RateLimiter:      infrastructure.NewTokenBucketLimiter(infrastructure.RateLimitConfig{WorkspaceRPM: 60, WorkspaceBurst: 10, CredentialRPM: 60, CredentialBurst: 10}),
+	})
+	if err != nil {
+		t.Fatalf("erro ao criar router: %v", err)
+	}
+
+	// API pública /api/v1/public/share/{token} sem sessão
+	reqAPI := httptest.NewRequest(http.MethodGet, "/api/v1/public/share/token-abc-1234567890", nil)
+	reqAPI.Header.Set(HeaderUserID, "spoofed-user")
+	recAPI := httptest.NewRecorder()
+	router.ServeHTTP(recAPI, reqAPI)
+	if recAPI.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK na API pública de share, obteve %d: %s", recAPI.Code, recAPI.Body.String())
+	}
+	if coreHits != 1 || spoofedUserSeen != "" {
+		t.Fatalf("esperava proxy ao core sem X-User-ID, hits=%d user=%q", coreHits, spoofedUserSeen)
+	}
+	if got := recAPI.Header().Get("X-Robots-Tag"); got != "noindex, nofollow" {
+		t.Fatalf("X-Robots-Tag ausente ou incorreto na API pública: %q", got)
+	}
+
+	// POST bloqueado em /api/v1/public/share/{token}
+	reqPost := httptest.NewRequest(http.MethodPost, "/api/v1/public/share/token-abc-1234567890", nil)
+	recPost := httptest.NewRecorder()
+	router.ServeHTTP(recPost, reqPost)
+	if recPost.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("esperava 405 em POST público, obteve %d", recPost.Code)
+	}
+
+	// Página pública /share/{token} sem sessão com X-Robots-Tag
+	reqPage := httptest.NewRequest(http.MethodGet, "/share/token-abc-1234567890", nil)
+	recPage := httptest.NewRecorder()
+	router.ServeHTTP(recPage, reqPage)
+	if recPage.Code != http.StatusOK {
+		t.Fatalf("esperava 200 OK em /share/{token}, obteve %d", recPage.Code)
+	}
+	if got := recPage.Header().Get("X-Robots-Tag"); got != "noindex, nofollow" {
+		t.Fatalf("X-Robots-Tag ausente ou incorreto em /share/{token}: %q", got)
+	}
+}

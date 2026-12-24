@@ -24,7 +24,7 @@ func NewPostgresDocumentRepository(pool *pgxpool.Pool) *PostgresDocumentReposito
 func (r *PostgresDocumentRepository) ListDocumentsByNotebook(ctx context.Context, workspaceID, notebookID string) ([]domain.Document, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT d.id::text, d.workspace_id::text, d.notebook_id::text, d.title, d.origin,
-		       d.categories, d.current_version, dv.content, dv.content_format,
+		       COALESCE(d.source_url, ''), d.categories, d.current_version, dv.content, dv.content_format,
 		       d.author_user_id::text, d.created_at, d.updated_at
 		FROM documents d
 		INNER JOIN document_versions dv
@@ -42,7 +42,7 @@ func (r *PostgresDocumentRepository) ListDocumentsByNotebook(ctx context.Context
 		var d domain.Document
 		if err := rows.Scan(
 			&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
-			&d.Categories, &d.CurrentVersion, &d.Content, &d.ContentFormat,
+			&d.SourceURL, &d.Categories, &d.CurrentVersion, &d.Content, &d.ContentFormat,
 			&d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("erro ao ler documento: %w", err)
@@ -71,7 +71,7 @@ func (r *PostgresDocumentRepository) GetDocument(ctx context.Context, workspaceI
 	var d domain.Document
 	err := r.pool.QueryRow(ctx, `
 		SELECT d.id::text, d.workspace_id::text, d.notebook_id::text, d.title, d.origin,
-		       d.categories, d.current_version, dv.content, dv.content_format,
+		       COALESCE(d.source_url, ''), d.categories, d.current_version, dv.content, dv.content_format,
 		       d.author_user_id::text, d.created_at, d.updated_at
 		FROM documents d
 		INNER JOIN document_versions dv
@@ -79,7 +79,7 @@ func (r *PostgresDocumentRepository) GetDocument(ctx context.Context, workspaceI
 		WHERE d.id = $1 AND d.workspace_id = $2 AND d.deleted_at IS NULL
 	`, documentID, workspaceID).Scan(
 		&d.ID, &d.WorkspaceID, &d.NotebookID, &d.Title, &d.Origin,
-		&d.Categories, &d.CurrentVersion, &d.Content, &d.ContentFormat,
+		&d.SourceURL, &d.Categories, &d.CurrentVersion, &d.Content, &d.ContentFormat,
 		&d.AuthorUserID, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {

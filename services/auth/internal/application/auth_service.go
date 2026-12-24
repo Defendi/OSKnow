@@ -78,15 +78,18 @@ type ChangePasswordInput struct {
 
 // AuthService implementa os casos de uso de autenticação local, SSO OAuth, LLDAP e gestão de sessão.
 type AuthService struct {
-	repo             domain.AuthRepository
-	hasher           domain.PasswordHasher
-	tokens           domain.TokenGenerator
-	oauth            domain.OAuthProvider
-	oauthStateSecret []byte
-	lldap            domain.LLDAPProvider
-	lldapEnabled     bool
-	sessionTTL       time.Duration
-	now              func() time.Time
+	repo                     domain.AuthRepository
+	hasher                   domain.PasswordHasher
+	tokens                   domain.TokenGenerator
+	oauth                    domain.OAuthProvider
+	oauthStateSecret         []byte
+	lldap                    domain.LLDAPProvider
+	lldapEnabled             bool
+	localAuthEnabled         bool
+	localRegistrationEnabled bool
+	googleAuthEnabled        bool
+	sessionTTL               time.Duration
+	now                      func() time.Time
 }
 
 // NewAuthService cria uma instância do serviço de autenticação.
@@ -96,12 +99,23 @@ func NewAuthService(
 	tokens domain.TokenGenerator,
 ) *AuthService {
 	return &AuthService{
-		repo:       repo,
-		hasher:     hasher,
-		tokens:     tokens,
-		sessionTTL: defaultSessionTTL,
-		now:        func() time.Time { return time.Now().UTC() },
+		repo:                     repo,
+		hasher:                   hasher,
+		tokens:                   tokens,
+		localAuthEnabled:         true,
+		localRegistrationEnabled: true,
+		googleAuthEnabled:        true,
+		sessionTTL:               defaultSessionTTL,
+		now:                      func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithAuthFlags configura o enforcement das flags independentes de provedores de autenticação.
+func (s *AuthService) WithAuthFlags(localEnabled, localRegistrationEnabled, googleEnabled bool) *AuthService {
+	s.localAuthEnabled = localEnabled
+	s.localRegistrationEnabled = localRegistrationEnabled
+	s.googleAuthEnabled = googleEnabled
+	return s
 }
 
 // WithOAuth configura o provedor OAuth/OIDC e o segredo HMAC usado para assinar o cookie de state.
@@ -124,9 +138,10 @@ func (s *AuthService) WithLLDAP(provider domain.LLDAPProvider, enabled bool) *Au
 // ProvidersStatus retorna quais provedores de autenticação estão ativos na instância.
 func (s *AuthService) ProvidersStatus() domain.AuthProvidersStatus {
 	return domain.AuthProvidersStatus{
-		Google: s.oauth != nil && len(s.oauthStateSecret) > 0,
-		LLDAP:  s.lldapEnabled && s.lldap != nil,
-		Local:  true,
+		Google:            s.googleAuthEnabled && s.oauth != nil && len(s.oauthStateSecret) > 0,
+		LLDAP:             s.lldapEnabled && s.lldap != nil,
+		Local:             s.localAuthEnabled,
+		LocalRegistration: s.localAuthEnabled && s.localRegistrationEnabled,
 	}
 }
 
@@ -140,6 +155,9 @@ func (s *AuthService) WithClock(now func() time.Time) *AuthService {
 
 // Register valida os dados, cria usuário com hash seguro, provisiona workspace pessoal e emite sessão.
 func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*domain.AuthResult, error) {
+	if !s.localAuthEnabled || !s.localRegistrationEnabled {
+		return nil, domain.ErrLocalRegistrationDisabled
+	}
 	email, err := normalizeAndValidateEmail(input.Email)
 	if err != nil {
 		return nil, err
@@ -182,6 +200,9 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*domai
 
 // Login autentica usuário via e-mail e senha com proteção contra força bruta (5 falhas/15min).
 func (s *AuthService) Login(ctx context.Context, input LoginInput) (*domain.AuthResult, error) {
+	if !s.localAuthEnabled {
+		return nil, domain.ErrLocalAuthDisabled
+	}
 	email := strings.ToLower(strings.TrimSpace(input.Email))
 	if email == "" || input.Password == "" {
 		return nil, fmt.Errorf("%w: e-mail e senha são obrigatórios", domain.ErrInvalidInput)
@@ -528,6 +549,9 @@ type oauthStatePayload struct {
 
 // StartGoogleLogin inicia o fluxo OAuth 2.0 / OIDC gerando state/nonce assinados e URL de redirecionamento.
 func (s *AuthService) StartGoogleLogin(returnTo string) (string, string, time.Time, error) {
+	if !s.googleAuthEnabled {
+		return "", "", time.Time{}, domain.ErrGoogleAuthDisabled
+	}
 	if s.oauth == nil || len(s.oauthStateSecret) == 0 {
 		return "", "", time.Time{}, fmt.Errorf("%w: provedor OAuth não configurado", domain.ErrOAuthExchangeFailed)
 	}
@@ -567,6 +591,9 @@ func (s *AuthService) CompleteGoogleLogin(
 	userAgent string,
 	ipAddress string,
 ) (*domain.AuthResult, string, error) {
+	if !s.googleAuthEnabled {
+		return nil, "/", domain.ErrGoogleAuthDisabled
+	}
 	if strings.TrimSpace(oauthError) != "" {
 		return nil, "/", domain.ErrOAuthCancelled
 	}

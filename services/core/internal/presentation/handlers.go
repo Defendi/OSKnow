@@ -334,6 +334,11 @@ func handleDomainError(w http.ResponseWriter, r *http.Request, logger *slog.Logg
 			"error": err.Error(),
 			"code":  "quota_exceeded",
 		})
+	case errors.Is(err, domain.ErrSSRFBlocked):
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": err.Error(),
+			"code":  "ssrf_blocked",
+		})
 	case errors.Is(err, domain.ErrForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrNotFound):
@@ -342,6 +347,8 @@ func handleDomainError(w http.ResponseWriter, r *http.Request, logger *slog.Logg
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrPayloadTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+	case errors.Is(err, domain.ErrUnsupportedMediaType):
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
 	case errors.Is(err, domain.ErrInvitationExpired):
 		writeError(w, http.StatusGone, err.Error())
 	case errors.Is(err, domain.ErrLastAdmin), errors.Is(err, domain.ErrConflict):

@@ -1324,3 +1324,149 @@ func matchesConnectionFilter(c domain.AdminConnection, f domain.ListConnectionsF
 	}
 	return true
 }
+
+func (r *PostgresAdminRepository) ListWebhooks(ctx context.Context, filter domain.ListAdminWebhooksFilter) ([]domain.AdminWebhook, error) {
+	where := make([]string, 0, 2)
+	args := make([]any, 0, 2)
+	idx := 1
+
+	if wsID := strings.TrimSpace(filter.WorkspaceID); wsID != "" {
+		where = append(where, fmt.Sprintf("w.workspace_id = $%d::uuid", idx))
+		args = append(args, wsID)
+		idx++
+	}
+	if filter.Active != nil {
+		where = append(where, fmt.Sprintf("w.is_active = $%d", idx))
+		args = append(args, *filter.Active)
+		idx++
+	}
+
+	clause := ""
+	if len(where) > 0 {
+		clause = "WHERE " + strings.Join(where, " AND ")
+	}
+
+	query := fmt.Sprintf(`
+		SELECT w.id::text, w.workspace_id::text, ws.name, w.name, w.target_url,
+		       w.secret_prefix, w.events, w.is_active,
+		       ld.status_code, ld.delivered_at, w.created_at
+		FROM webhooks w
+		INNER JOIN workspaces ws ON ws.id = w.workspace_id
+		LEFT JOIN LATERAL (
+			SELECT status_code, delivered_at
+			FROM webhook_deliveries
+			WHERE webhook_id = w.id
+			ORDER BY delivered_at DESC
+			LIMIT 1
+		) ld ON true
+		%s
+		ORDER BY w.created_at DESC
+	`, clause)
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao listar webhooks globais: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]domain.AdminWebhook, 0)
+	for rows.Next() {
+		var item domain.AdminWebhook
+		if err := rows.Scan(
+			&item.ID, &item.WorkspaceID, &item.WorkspaceName, &item.Name, &item.TargetURL,
+			&item.SecretPrefix, &item.Events, &item.IsActive,
+			&item.LastDeliveryStatus, &item.LastDeliveredAt, &item.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("erro ao ler webhook global: %w", err)
+		}
+		if item.Events == nil {
+			item.Events = []string{}
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresAdminRepository) UpdateWebhook(ctx context.Context, webhookID string, input domain.UpdateAdminWebhookInput) (*domain.AdminWebhook, error) {
+	sets := make([]string, 0, 2)
+	args := make([]any, 0, 3)
+	idx := 1
+
+	if input.Name != nil {
+		sets = append(sets, fmt.Sprintf("name = $%d", idx))
+		args = append(args, strings.TrimSpace(*input.Name))
+		idx++
+	}
+	if input.IsActive != nil {
+		sets = append(sets, fmt.Sprintf("is_active = $%d", idx))
+		args = append(args, *input.IsActive)
+		idx++
+	}
+	if len(sets) == 0 {
+		return nil, fmt.Errorf("%w: nenhum campo para atualizar", domain.ErrValidation)
+	}
+
+	args = append(args, webhookID)
+	query := fmt.Sprintf(`
+		UPDATE webhooks w
+		SET %s
+		FROM workspaces ws
+		WHERE w.id = $%d::uuid AND ws.id = w.workspace_id
+		RETURNING w.id::text, w.workspace_id::text, ws.name, w.name, w.target_url,
+		          w.secret_prefix, w.events, w.is_active, w.created_at
+	`, strings.Join(sets, ", "), idx)
+
+	var item domain.AdminWebhook
+	err := r.pool.QueryRow(ctx, query, args...).Scan(
+		&item.ID, &item.WorkspaceID, &item.WorkspaceName, &item.Name, &item.TargetURL,
+		&item.SecretPrefix, &item.Events, &item.IsActive, &item.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, fmt.Errorf("erro ao atualizar webhook global: %w", err)
+	}
+	if item.Events == nil {
+		item.Events = []string{}
+	}
+	return &item, nil
+}
+
+func (r *PostgresAdminRepository) DeleteWebhook(ctx context.Context, webhookID string) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM webhooks WHERE id = $1::uuid`, webhookID)
+	if err != nil {
+		return fmt.Errorf("erro ao remover webhook global: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+func (r *PostgresAdminRepository) ListWebhookDeliveries(ctx context.Context, webhookID string, limit int) ([]domain.AdminWebhookDelivery, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id::text, webhook_id::text, workspace_id::text, event_type, status_code, attempt, duration_ms, error_message, delivered_at
+		FROM webhook_deliveries
+		WHERE webhook_id = $1::uuid
+		ORDER BY delivered_at DESC
+		LIMIT $2
+	`, webhookID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao listar entregas de webhook global: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]domain.AdminWebhookDelivery, 0)
+	for rows.Next() {
+		var d domain.AdminWebhookDelivery
+		if err := rows.Scan(&d.ID, &d.WebhookID, &d.WorkspaceID, &d.EventType, &d.StatusCode, &d.Attempt, &d.DurationMs, &d.ErrorMessage, &d.DeliveredAt); err != nil {
+			return nil, fmt.Errorf("erro ao ler entrega de webhook: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}

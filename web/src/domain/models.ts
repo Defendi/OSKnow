@@ -91,6 +91,7 @@ export const DocumentSchema = z.object({
   notebook_id: z.string(),
   title: z.string(),
   origin: z.string().optional().default('manual'),
+  source_url: z.string().optional(),
   categories: z
     .array(z.string())
     .nullable()
@@ -200,6 +201,12 @@ export const DocumentDiffSchema = z.object({
   from_title: z.string(),
   to_title: z.string(),
   title_changed: z.boolean(),
+  from_created_at: z.string().optional().default(''),
+  to_created_at: z.string().optional().default(''),
+  from_origin: z.string().optional().default(''),
+  to_origin: z.string().optional().default(''),
+  from_author_user_id: z.string().optional().default(''),
+  to_author_user_id: z.string().optional().default(''),
   summary: z.object({
     added: z.number().int(),
     removed: z.number().int(),
@@ -211,6 +218,34 @@ export const DocumentDiffSchema = z.object({
     .transform((v) => v ?? []),
 });
 export type DocumentDiff = z.infer<typeof DocumentDiffSchema>;
+
+export const NoteTemplateSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string().optional().default(''),
+  name: z.string(),
+  category: z.string().optional().default('geral'),
+  description: z.string().optional().default(''),
+  content: z.string().optional().default(''),
+  is_builtin: z.boolean().optional().default(false),
+  created_by: z.string().optional().default(''),
+  created_at: z.string().optional().default(''),
+});
+export type NoteTemplate = z.infer<typeof NoteTemplateSchema>;
+
+export const DocumentAttachmentSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string().optional().default(''),
+  document_id: z.string(),
+  filename: z.string(),
+  content_type: z.string(),
+  size_bytes: z.number().int(),
+  sha256: z.string().optional().default(''),
+  url: z.string(),
+  is_image: z.boolean().optional().default(false),
+  created_by: z.string().optional().default(''),
+  created_at: z.string().optional().default(''),
+});
+export type DocumentAttachment = z.infer<typeof DocumentAttachmentSchema>;
 
 export const RestoreDocumentResultSchema = z.object({
   document: DocumentSchema,
@@ -581,3 +616,269 @@ export const UsabilityAnalyticsSchema = z.object({
     .transform((v) => v ?? []),
 });
 export type UsabilityAnalytics = z.infer<typeof UsabilityAnalyticsSchema>;
+
+// --- Produtividade: Favoritos, Recentes, Lixeira e Backlinks (OSK-54) ---
+
+export const FavoriteDocumentSchema = z.object({
+  document_id: z.string(),
+  notebook_id: z.string(),
+  title: z.string(),
+  updated_at: z.string().optional().default(''),
+  favorited_at: z.string().optional().default(''),
+});
+export type FavoriteDocument = z.infer<typeof FavoriteDocumentSchema>;
+
+export const RecentDocumentSchema = z.object({
+  document_id: z.string(),
+  notebook_id: z.string(),
+  title: z.string(),
+  accessed_at: z.string().optional().default(''),
+});
+export type RecentDocument = z.infer<typeof RecentDocumentSchema>;
+
+export const TrashDocumentSchema = z.object({
+  document_id: z.string(),
+  notebook_id: z.string(),
+  notebook_name: z.string().optional().default(''),
+  title: z.string(),
+  deleted_at: z.string(),
+  expires_at: z.string(),
+  days_remaining: z.number().int(),
+});
+export type TrashDocument = z.infer<typeof TrashDocumentSchema>;
+
+export const TrashListResultSchema = z.object({
+  retention_days: z.number().int().default(30),
+  items: z
+    .array(TrashDocumentSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+});
+export type TrashListResult = z.infer<typeof TrashListResultSchema>;
+
+export const DocumentBacklinkSchema = z.object({
+  source_document_id: z.string(),
+  source_notebook_id: z.string(),
+  source_title: z.string(),
+  raw_target: z.string(),
+  snippet: z.string().optional().default(''),
+  updated_at: z.string().optional().default(''),
+});
+export type DocumentBacklink = z.infer<typeof DocumentBacklinkSchema>;
+
+export const OutgoingLinkSchema = z.object({
+  target_document_id: z.string().nullable().optional().default(null),
+  raw_target: z.string(),
+  resolved: z.boolean().default(false),
+});
+export type OutgoingLink = z.infer<typeof OutgoingLinkSchema>;
+
+export const DocumentBacklinksResultSchema = z.object({
+  document_id: z.string(),
+  backlinks: z
+    .array(DocumentBacklinkSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  outgoing: z
+    .array(OutgoingLinkSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+});
+export type DocumentBacklinksResult = z.infer<typeof DocumentBacklinksResultSchema>;
+
+// --- Portabilidade e Share Links (OSK-55) ---
+
+export const ExportScopeSchema = z.enum(['document', 'selection', 'notebook', 'workspace']);
+export type ExportScope = z.infer<typeof ExportScopeSchema>;
+
+export const ExportFormatSchema = z.enum(['markdown', 'pdf', 'zip', 'onenote']);
+export type ExportFormat = z.infer<typeof ExportFormatSchema>;
+
+export interface ExportDocumentsInput {
+  scope: ExportScope;
+  format: ExportFormat;
+  document_id?: string;
+  document_ids?: string[];
+  notebook_id?: string;
+}
+
+export interface ExportDownloadResult {
+  blob: Blob;
+  filename: string;
+  contentType: string;
+}
+
+export const ShareLinkSchema = z.object({
+  id: z.string(),
+  document_id: z.string(),
+  label: z.string().optional().default(''),
+  expires_at: z.string().nullable().optional().default(null),
+  revoked_at: z.string().nullable().optional().default(null),
+  is_active: z.boolean().default(true),
+  created_at: z.string(),
+  last_accessed_at: z.string().nullable().optional().default(null),
+});
+export type ShareLink = z.infer<typeof ShareLinkSchema>;
+
+export const CreateShareLinkResultSchema = z.object({
+  share_link: ShareLinkSchema,
+  token: z.string(),
+  share_url: z.string(),
+});
+export type CreateShareLinkResult = z.infer<typeof CreateShareLinkResultSchema>;
+
+export const PublicSharedAttachmentSchema = z.object({
+  id: z.string(),
+  filename: z.string(),
+  content_type: z.string(),
+  url: z.string(),
+});
+export type PublicSharedAttachment = z.infer<typeof PublicSharedAttachmentSchema>;
+
+export const PublicSharedDocumentSchema = z.object({
+  title: z.string(),
+  content: z.string(),
+  updated_at: z.string(),
+  attachments: z
+    .array(PublicSharedAttachmentSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+});
+export type PublicSharedDocument = z.infer<typeof PublicSharedDocumentSchema>;
+
+// --- Webhooks, Recaptura Periódica e White-Label (OSK-56) ---
+
+export const PublicConfigSchema = z.object({
+  app_name: z.string().optional().default('OSKnow'),
+  app_tagline: z.string().optional().default('Open Source Knowledge Platform'),
+  logo_light_url: z.string().optional().default(''),
+  logo_dark_url: z.string().optional().default(''),
+  favicon_url: z.string().optional().default('/favicon.svg'),
+  support_url: z.string().optional().default(''),
+  corporate_auth_label: z.string().optional().default('Conta Corporativa'),
+  auth: z
+    .object({
+      local_enabled: z.boolean().optional().default(true),
+      local_registration_enabled: z.boolean().optional().default(true),
+      google_enabled: z.boolean().optional().default(true),
+      lldap_enabled: z.boolean().optional().default(true),
+    })
+    .optional()
+    .default({
+      local_enabled: true,
+      local_registration_enabled: true,
+      google_enabled: true,
+      lldap_enabled: true,
+    }),
+  defaults: z
+    .object({
+      workspace_max_documents: z.number().int().optional().default(100),
+      max_documents: z.number().int().optional().default(100),
+      max_import_file_bytes: z.number().int().optional().default(10485760),
+      theme: z.enum(['light', 'dark']).optional().default('light'),
+      locale: z.string().optional().default('pt-BR'),
+      trash_retention_days: z.number().int().optional().default(30),
+      audit_retention_days: z.number().int().optional().default(90),
+    })
+    .optional()
+    .default({
+      workspace_max_documents: 100,
+      max_documents: 100,
+      max_import_file_bytes: 10485760,
+      theme: 'light',
+      locale: 'pt-BR',
+      trash_retention_days: 30,
+      audit_retention_days: 90,
+    }),
+  retention: z
+    .object({
+      trash_days: z.number().int().optional().default(30),
+      audit_days: z.number().int().optional().default(90),
+    })
+    .optional()
+    .default({
+      trash_days: 30,
+      audit_days: 90,
+    }),
+});
+export type PublicConfig = z.infer<typeof PublicConfigSchema>;
+
+export const WebhookSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  name: z.string(),
+  target_url: z.string(),
+  secret_prefix: z.string(),
+  events: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  custom_headers: z
+    .record(z.string(), z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? {}),
+  is_active: z.boolean().default(true),
+  created_by: z.string().optional().default(''),
+  created_at: z.string().optional().default(''),
+});
+export type Webhook = z.infer<typeof WebhookSchema>;
+
+export const WebhookDeliverySchema = z.object({
+  id: z.string(),
+  webhook_id: z.string(),
+  workspace_id: z.string(),
+  event_type: z.string(),
+  status_code: z.number().int(),
+  attempt: z.number().int(),
+  duration_ms: z.number().int(),
+  error_message: z.string().optional().default(''),
+  delivered_at: z.string(),
+});
+export type WebhookDelivery = z.infer<typeof WebhookDeliverySchema>;
+
+export const CreateWebhookResultSchema = z.object({
+  webhook: WebhookSchema,
+  secret: z.string(),
+});
+export type CreateWebhookResult = z.infer<typeof CreateWebhookResultSchema>;
+
+export const AdminWebhookSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  workspace_name: z.string(),
+  name: z.string(),
+  target_url: z.string(),
+  secret_prefix: z.string(),
+  events: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  is_active: z.boolean().default(true),
+  last_delivery_status: z.number().int().nullable().optional().default(null),
+  last_delivered_at: z.string().nullable().optional().default(null),
+  created_at: z.string().optional().default(''),
+});
+export type AdminWebhook = z.infer<typeof AdminWebhookSchema>;
+
+export const RecaptureIntervalSchema = z.enum(['daily', 'weekly', 'monthly']);
+export type RecaptureInterval = z.infer<typeof RecaptureIntervalSchema>;
+
+export const DocumentURLScheduleSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  document_id: z.string(),
+  source_url: z.string(),
+  interval_unit: RecaptureIntervalSchema,
+  last_content_hash: z.string().optional().default(''),
+  last_status: z.string().optional().default('pending'),
+  last_error: z.string().optional().default(''),
+  last_run_at: z.string().nullable().optional().default(null),
+  next_run_at: z.string(),
+  is_active: z.boolean().default(true),
+  created_at: z.string().optional().default(''),
+});
+export type DocumentURLSchedule = z.infer<typeof DocumentURLScheduleSchema>;

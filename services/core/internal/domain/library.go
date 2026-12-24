@@ -49,14 +49,20 @@ type DiffSummary struct {
 
 // DocumentDiffResult retorna a comparação textual completa entre duas versões.
 type DocumentDiffResult struct {
-	DocumentID   string      `json:"document_id"`
-	FromVersion  int         `json:"from_version"`
-	ToVersion    int         `json:"to_version"`
-	FromTitle    string      `json:"from_title"`
-	ToTitle      string      `json:"to_title"`
-	TitleChanged bool        `json:"title_changed"`
-	Summary      DiffSummary `json:"summary"`
-	Lines        []DiffLine  `json:"lines"`
+	DocumentID       string      `json:"document_id"`
+	FromVersion      int         `json:"from_version"`
+	ToVersion        int         `json:"to_version"`
+	FromTitle        string      `json:"from_title"`
+	ToTitle          string      `json:"to_title"`
+	TitleChanged     bool        `json:"title_changed"`
+	FromCreatedAt    time.Time   `json:"from_created_at"`
+	ToCreatedAt      time.Time   `json:"to_created_at"`
+	FromOrigin       string      `json:"from_origin"`
+	ToOrigin         string      `json:"to_origin"`
+	FromAuthorUserID string      `json:"from_author_user_id"`
+	ToAuthorUserID   string      `json:"to_author_user_id"`
+	Summary          DiffSummary `json:"summary"`
+	Lines            []DiffLine  `json:"lines"`
 }
 
 // RestoreDocumentResult retorna o documento atualizado após restauração não destrutiva.

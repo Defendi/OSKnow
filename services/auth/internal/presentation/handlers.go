@@ -226,7 +226,7 @@ func (h *AuthHandler) LLDAPLogin(w http.ResponseWriter, r *http.Request) {
 			h.logger.Warn("lldap_login_account_inactive")
 			writeError(w, http.StatusForbidden, "Conta desativada pelo administrador")
 		case errors.Is(err, domain.ErrLLDAPDisabled):
-			writeError(w, http.StatusServiceUnavailable, "Autenticação LLDAP não habilitada")
+			writeError(w, http.StatusForbidden, "Autenticação LLDAP não habilitada")
 		case errors.Is(err, domain.ErrLLDAPUnavailable):
 			h.logger.Error("lldap_unavailable")
 			writeError(w, http.StatusServiceUnavailable, "Diretório LLDAP temporariamente indisponível")
@@ -319,6 +319,10 @@ func (h *AuthHandler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 
 	authURL, stateCookie, expiresAt, err := h.service.StartGoogleLogin(returnTo)
 	if err != nil {
+		if errors.Is(err, domain.ErrGoogleAuthDisabled) {
+			writeError(w, http.StatusForbidden, "autenticação Google desabilitada")
+			return
+		}
 		h.logger.Error("oauth_start_failed", "error", err)
 		writeError(w, http.StatusServiceUnavailable, "autenticação Google indisponível")
 		return
@@ -350,6 +354,8 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		switch {
+		case errors.Is(err, domain.ErrGoogleAuthDisabled):
+			writeError(w, http.StatusForbidden, "autenticação Google desabilitada")
 		case errors.Is(err, domain.ErrOAuthCancelled):
 			h.logger.Warn("oauth_cancelled")
 			writeError(w, http.StatusUnauthorized, "autenticação Google cancelada ou negada")
@@ -403,6 +409,10 @@ func (h *AuthHandler) handleAuthError(w http.ResponseWriter, err error, operatio
 	}
 
 	switch {
+	case errors.Is(err, domain.ErrLocalAuthDisabled):
+		writeError(w, http.StatusForbidden, "autenticação local desabilitada")
+	case errors.Is(err, domain.ErrLocalRegistrationDisabled):
+		writeError(w, http.StatusForbidden, "cadastro local desabilitado")
 	case errors.Is(err, domain.ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrEmailAlreadyExists):

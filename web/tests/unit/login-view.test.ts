@@ -64,7 +64,7 @@ describe('LoginView — Coexistência LLDAP (GoTryx) e Google SSO', () => {
       expect(corpTab?.textContent).toBe('Conta Corporativa');
       expect(corpBtn?.textContent).toBe('Entrar com Conta Corporativa');
       expect(container.querySelector('[data-testid="login-version"]')?.textContent).toBe(
-        'OSKnow v1.0.3',
+        'OSKnow v1.0.4',
       );
       expect(container.querySelector('[data-testid="lldap-username-input"]')).not.toBeNull();
     });

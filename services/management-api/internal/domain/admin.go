@@ -275,6 +275,46 @@ type WorkspaceRankingItem struct {
 	MCPCalls       int64  `json:"mcp_calls"`
 }
 
+// AdminWebhook representa a visão global de um webhook sem expor segredos.
+type AdminWebhook struct {
+	ID                 string     `json:"id"`
+	WorkspaceID        string     `json:"workspace_id"`
+	WorkspaceName      string     `json:"workspace_name"`
+	Name               string     `json:"name"`
+	TargetURL          string     `json:"target_url"`
+	SecretPrefix       string     `json:"secret_prefix"`
+	Events             []string   `json:"events"`
+	IsActive           bool       `json:"is_active"`
+	LastDeliveryStatus *int       `json:"last_delivery_status,omitempty"`
+	LastDeliveredAt    *time.Time `json:"last_delivered_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+}
+
+// AdminWebhookDelivery representa uma entrada do histórico de entregas na visão administrativa.
+type AdminWebhookDelivery struct {
+	ID           string    `json:"id"`
+	WebhookID    string    `json:"webhook_id"`
+	WorkspaceID  string    `json:"workspace_id"`
+	EventType    string    `json:"event_type"`
+	StatusCode   int       `json:"status_code"`
+	Attempt      int       `json:"attempt"`
+	DurationMs   int       `json:"duration_ms"`
+	ErrorMessage string    `json:"error_message"`
+	DeliveredAt  time.Time `json:"delivered_at"`
+}
+
+// ListAdminWebhooksFilter define filtros da listagem global de webhooks.
+type ListAdminWebhooksFilter struct {
+	WorkspaceID string
+	Active      *bool
+}
+
+// UpdateAdminWebhookInput define campos editáveis de um webhook na visão administrativa.
+type UpdateAdminWebhookInput struct {
+	Name     *string `json:"name,omitempty"`
+	IsActive *bool   `json:"is_active,omitempty"`
+}
+
 // UsabilityAnalytics é o payload completo do dashboard de usabilidade dos clientes.
 type UsabilityAnalytics struct {
 	From             string                 `json:"from"`
@@ -316,4 +356,10 @@ type AdminRepository interface {
 
 	// Módulo 5: Usabilidade dos Clientes
 	GetUsabilityAnalytics(ctx context.Context, filter UsabilityFilter) (*UsabilityAnalytics, error)
+
+	// Módulo 6: Webhooks Globais
+	ListWebhooks(ctx context.Context, filter ListAdminWebhooksFilter) ([]AdminWebhook, error)
+	UpdateWebhook(ctx context.Context, webhookID string, input UpdateAdminWebhookInput) (*AdminWebhook, error)
+	DeleteWebhook(ctx context.Context, webhookID string) error
+	ListWebhookDeliveries(ctx context.Context, webhookID string, limit int) ([]AdminWebhookDelivery, error)
 }

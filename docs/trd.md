@@ -126,6 +126,7 @@ Design defensivo **fail-closed**: falhas de validação de entrada, autenticaç�
 | 0002 | Persistência, Mensageria, Motor de Busca/Embeddings, Orquestração e Observabilidade | 2026-12-17 | ACEITO | [0002-persistencia-mensageria-busca-e-observabilidade.md](./decisions/0002-persistencia-mensageria-busca-e-observabilidade.md) |
 | 0003 | Modelo de Dados, Multi-Tenant, Sessão, Perfis de Acesso, Versionamento e Licença | 2026-12-17 | ACEITO | [0003-modelo-dados-multitenant-sessao-e-licenca.md](./decisions/0003-modelo-dados-multitenant-sessao-e-licenca.md) |
 | 0004 | SSO via LLDAP, RBAC Global de Plataforma, Cotas Dinâmicas e Telemetria de Usabilidade | 2026-12-23 | ACEITO | [0004-sso-lldap-rbac-plataforma-e-governanca.md](./decisions/0004-sso-lldap-rbac-plataforma-e-governanca.md) |
+| 0005 | Editor Rico/Diff, Produtividade na Navegação, Portabilidade (OneNote/PDF/Share) e Ecossistema Open Source White-Label | 2026-12-24 | ACEITO | [0005-editor-produtividade-portabilidade-e-ecossistema-open-source.md](./decisions/0005-editor-produtividade-portabilidade-e-ecossistema-open-source.md) |
 
 ---
 
@@ -141,3 +142,4 @@ Os requisitos técnicos específicos de cada etapa do roadmap estão detalhados 
 | `TRD-004` | Etapa 4 — Agents & Integrations | `PRD-005` | [TRD-004-etapa-4-agents-e-integracoes.md](./trds/TRD-004-etapa-4-agents-e-integracoes.md) |
 | `TRD-005` | Etapa 5 — Maturity | `PRD-006` | [TRD-005-etapa-5-maturity.md](./trds/TRD-005-etapa-5-maturity.md) |
 | `TRD-006` | Etapa 6 — v1.1 (LLDAP, Admin & Menu de Contexto) | `PRD-007` | [TRD-006-etapa-6-lldap-admin-e-menu-contexto.md](./trds/TRD-006-etapa-6-lldap-admin-e-menu-contexto.md) |
+| `TRD-007` | Etapa 7 — v1.2 (Editor, Produtividade, Portabilidade & Ecossistema) | `PRD-008` | [TRD-007-etapa-7-editor-produtividade-portabilidade-ecossistema.md](./trds/TRD-007-etapa-7-editor-produtividade-portabilidade-ecossistema.md) |

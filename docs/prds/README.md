@@ -13,6 +13,7 @@
 | **PRD-005** | Etapa 4 — Agents & Integrations | REST API (API Keys) e MCP Server (Tokens Granulares por Coleção/Caderno) | Rascunho | `002`, `004` | [PRD-005-etapa-4-agents-e-integracoes.md](./PRD-005-etapa-4-agents-e-integracoes.md) |
 | **PRD-006** | Etapa 5 — Maturity | Segurança, Auditoria, Quotas, Observabilidade, Escalabilidade e Governança Open Source | Pronto | `002`, `003`, `004`, `005` | [PRD-006-etapa-5-maturity.md](./PRD-006-etapa-5-maturity.md) |
 | **PRD-007** | Governança & UX | SSO via LLDAP, Perfil de Administrador com Painéis de Governança e Menu de Contexto na Sidebar (`OSK-49`, `OSK-50`, `OSK-51`) | Pronto | `002`, `005`, `006` | [PRD-007-lldap-admin-e-menu-contexto.md](./PRD-007-lldap-admin-e-menu-contexto.md) |
+| **PRD-008** | Evolução & Ecossistema | Experiência de Escrita, Produtividade, Portabilidade e Ecossistema Open Source White-Label (`OSK-53`, `OSK-54`, `OSK-55`, `OSK-56`) | Pronto | `002`, `003`, `004`, `005`, `006`, `007` | [PRD-008-editor-produtividade-portabilidade-ecossistema.md](./PRD-008-editor-produtividade-portabilidade-ecossistema.md) |
 
 ## Grafo de Dependências
 
@@ -34,4 +35,7 @@ PRD-002 (Etapa 1: Foundation)
            │
            ▼
         PRD-007 (LLDAP, Admin & Menu de Contexto) ◀── PRD-002, PRD-005, PRD-006
+           │
+           ▼
+        PRD-008 (Escrita, Produtividade, Portabilidade & Ecossistema) ◀── PRD-002..007
 ```

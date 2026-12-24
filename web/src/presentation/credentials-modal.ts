@@ -3,17 +3,26 @@ import {
   type Collection,
   type MCPToken,
   type Notebook,
+  type Webhook,
+  type WebhookDelivery,
   type Workspace,
   isWorkspaceAdmin,
 } from '@/domain/models';
 import type { ApiClient } from '@/infrastructure/api-client';
+import { buildWorkspaceWebhooksPanel } from '@/presentation/webhooks-panel';
 
 export interface CredentialsModalState {
-  activeTab: 'api-keys' | 'mcp-tokens';
+  activeTab: 'api-keys' | 'mcp-tokens' | 'webhooks';
   apiKeys: APIKey[];
   mcpTokens: MCPToken[];
   oneTimeSecret: string | null;
   copiedFeedback: boolean;
+  webhooks?: Webhook[];
+  webhookOneTimeSecret?: string | null;
+  webhookCopiedFeedback?: boolean;
+  selectedWebhookIdForDeliveries?: string | null;
+  webhookDeliveries?: WebhookDelivery[];
+  webhookTestFeedback?: string | null;
 }
 
 export interface CredentialsModalProps {
@@ -119,6 +128,18 @@ export function buildCredentialsModal(props: CredentialsModalProps): HTMLElement
     onRender();
   });
   tabsRow.appendChild(mcpTab);
+
+  const webhooksTab = document.createElement('button');
+  webhooksTab.type = 'button';
+  webhooksTab.className = `btn btn-sm ${state.activeTab === 'webhooks' ? 'btn-primary' : 'btn-secondary'}`;
+  webhooksTab.setAttribute('data-testid', 'tab-webhooks');
+  webhooksTab.textContent = 'Webhooks';
+  webhooksTab.addEventListener('click', () => {
+    state.activeTab = 'webhooks';
+    state.oneTimeSecret = null;
+    onRender();
+  });
+  tabsRow.appendChild(webhooksTab);
   card.appendChild(tabsRow);
 
   if (state.oneTimeSecret) {
@@ -171,6 +192,41 @@ export function buildCredentialsModal(props: CredentialsModalProps): HTMLElement
 
   if (state.activeTab === 'api-keys' && isAdmin) {
     card.appendChild(buildAPIKeysSection(workspace.id));
+  } else if (state.activeTab === 'webhooks') {
+    const whState = {
+      webhooks: state.webhooks ?? [],
+      oneTimeSecret: state.webhookOneTimeSecret ?? null,
+      copiedFeedback: state.webhookCopiedFeedback ?? false,
+      selectedWebhookIdForDeliveries: state.selectedWebhookIdForDeliveries ?? null,
+      deliveries: state.webhookDeliveries ?? [],
+      testFeedback: state.webhookTestFeedback ?? null,
+    };
+    const syncWhState = (): void => {
+      state.webhooks = whState.webhooks;
+      state.webhookOneTimeSecret = whState.oneTimeSecret;
+      state.webhookCopiedFeedback = whState.copiedFeedback;
+      state.selectedWebhookIdForDeliveries = whState.selectedWebhookIdForDeliveries;
+      state.webhookDeliveries = whState.deliveries;
+      state.webhookTestFeedback = whState.testFeedback;
+    };
+    card.appendChild(
+      buildWorkspaceWebhooksPanel({
+        api,
+        workspaceId: workspace.id,
+        canManage: isAdmin || workspace.is_personal,
+        state: whState,
+        onRefresh: async () => {
+          syncWhState();
+          await onRefresh();
+          whState.webhooks = state.webhooks ?? [];
+        },
+        onError,
+        onRender: () => {
+          syncWhState();
+          onRender();
+        },
+      }),
+    );
   } else {
     card.appendChild(buildMCPTokensSection(workspace.id));
   }

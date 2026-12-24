@@ -18,6 +18,10 @@ type RouterHandlers struct {
 	Capture        *CaptureHandler
 	Library        *LibraryHandler
 	Quota          *QuotaHandler
+	Template       *TemplateHandler
+	Productivity   *ProductivityHandler
+	Portability    *PortabilityHandler
+	Ecosystem      *EcosystemHandler
 	AuditPublisher audit.Publisher
 }
 
@@ -28,7 +32,13 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 	rootMux.HandleFunc("/health", health.Handler("core", checks, 1500*time.Millisecond))
 	rootMux.HandleFunc("/metrics", reg.Handler())
 
-	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil || handlers.Library != nil || handlers.Quota != nil {
+	// Rotas públicas de compartilhamento somente-leitura (fora de RequireUserContext).
+	if handlers.Portability != nil {
+		rootMux.HandleFunc("GET /api/v1/public/share/{token}", handlers.Portability.GetPublicSharedDocument)
+		rootMux.HandleFunc("GET /api/v1/public/share/{token}/attachments/{attachmentID}", handlers.Portability.DownloadPublicSharedAttachment)
+	}
+
+	if handlers.Workspace != nil || handlers.Knowledge != nil || handlers.Document != nil || handlers.Capture != nil || handlers.Library != nil || handlers.Quota != nil || handlers.Template != nil || handlers.Productivity != nil || handlers.Portability != nil || handlers.Ecosystem != nil {
 		apiMux := http.NewServeMux()
 		if handlers.Workspace != nil {
 			apiMux.HandleFunc("GET /api/v1/workspaces", handlers.Workspace.ListWorkspaces)
@@ -94,6 +104,60 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 		if handlers.Quota != nil {
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/quota", handlers.Quota.GetQuota)
 			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/quota", handlers.Quota.UpdateQuota)
+		}
+		if handlers.Template != nil {
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/templates", handlers.Template.ListTemplates)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/templates", handlers.Template.CreateTemplate)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/templates/{templateID}", handlers.Template.DeleteTemplate)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/attachments", handlers.Template.ListAttachments)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/attachments", handlers.Template.UploadAttachment)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/attachments/{attachmentID}", handlers.Template.DownloadAttachment)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/attachments/{attachmentID}/content", handlers.Template.DownloadAttachment)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/attachments/{attachmentID}", handlers.Template.DeleteAttachment)
+		}
+		if handlers.Productivity != nil {
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/favorites", handlers.Productivity.ListFavorites)
+			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/documents/{documentID}/favorite", handlers.Productivity.AddFavorite)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/favorite", handlers.Productivity.AddFavorite)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/favorite", handlers.Productivity.RemoveFavorite)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/recents", handlers.Productivity.ListRecents)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/recent", handlers.Productivity.RecordRecentAccess)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/trash", handlers.Productivity.ListTrash)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/trash/{documentID}/restore", handlers.Productivity.RestoreTrashDocument)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/restore", handlers.Productivity.RestoreTrashDocument)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/trash/{documentID}", handlers.Productivity.HardDeleteTrashDocument)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/permanent", handlers.Productivity.HardDeleteTrashDocument)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/backlinks", handlers.Productivity.GetDocumentBacklinks)
+		}
+		if handlers.Portability != nil {
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/exports", handlers.Portability.ExportDocuments)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/export", handlers.Portability.ExportDocuments)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/share-links", handlers.Portability.ListShareLinks)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/share-links", handlers.Portability.CreateShareLink)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/share-links/{linkID}", handlers.Portability.RevokeShareLink)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/shares", handlers.Portability.ListShareLinks)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/documents/{documentID}/shares", handlers.Portability.CreateShareLink)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/shares/{linkID}", handlers.Portability.RevokeShareLink)
+		}
+		if handlers.Ecosystem != nil {
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/webhooks", handlers.Ecosystem.ListWebhooks)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/webhooks", handlers.Ecosystem.CreateWebhook)
+			apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}/webhooks/{webhookID}", handlers.Ecosystem.UpdateWebhook)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/webhooks/{webhookID}", handlers.Ecosystem.DeleteWebhook)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/webhooks/{webhookID}/test", handlers.Ecosystem.TestWebhook)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/webhooks/{webhookID}/deliveries", handlers.Ecosystem.ListWebhookDeliveries)
+
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/recapture-schedule", handlers.Ecosystem.GetDocumentSchedule)
+			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/documents/{documentID}/recapture-schedule", handlers.Ecosystem.UpsertDocumentSchedule)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/recapture-schedule", handlers.Ecosystem.DeleteDocumentSchedule)
+			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/documents/{documentID}/schedule", handlers.Ecosystem.GetDocumentSchedule)
+			apiMux.HandleFunc("PUT /api/v1/workspaces/{workspaceID}/documents/{documentID}/schedule", handlers.Ecosystem.UpsertDocumentSchedule)
+			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/documents/{documentID}/schedule", handlers.Ecosystem.DeleteDocumentSchedule)
 		}
 
 		writeGuard := health.WriteGuard(checks["postgres"])

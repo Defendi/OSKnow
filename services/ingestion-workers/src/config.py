@@ -21,6 +21,10 @@ class Settings(BaseModel):
     ingestion_dlq_name: str = Field(default="osknow.ingestion.dlq", min_length=1)
     indexing_queue_name: str = Field(default="osknow.indexing.jobs", min_length=1)
     indexing_dlq_name: str = Field(default="osknow.indexing.dlq", min_length=1)
+    webhook_queue_name: str = Field(default="osknow.webhooks.dispatch", min_length=1)
+    webhook_secret_encryption_key: str = Field(default="osknow-dev-webhook-encryption-key")
+    ssrf_allowlist: str = Field(default="")
+    url_recapture_poll_seconds: float = Field(default=60.0, gt=0.0)
     embedding_provider: str = Field(default="deterministic", min_length=1)
     embedding_model_id: str = Field(default="osknow-hash-v1", min_length=1)
     embedding_dimensions: int = Field(default=384, ge=1)
@@ -78,6 +82,23 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         or "osknow.indexing.jobs",
         indexing_dlq_name=source.get("INDEXING_DLQ_NAME", "osknow.indexing.dlq").strip()
         or "osknow.indexing.dlq",
+        webhook_queue_name=source.get("WEBHOOK_QUEUE_NAME", "osknow.webhooks.dispatch").strip()
+        or "osknow.webhooks.dispatch",
+        webhook_secret_encryption_key=(
+            source.get("WEBHOOK_SECRET_ENCRYPTION_KEY", "").strip()
+            or source.get("WEBHOOK_SECRET_KEY", "").strip()
+            or source.get("SESSION_SECRET", "").strip()
+            or "osknow-dev-webhook-encryption-key"
+        ),
+        ssrf_allowlist=",".join(
+            p
+            for p in (
+                source.get("SSRF_ALLOWLIST", "").strip(),
+                source.get("WEBHOOK_ALLOWED_INTERNAL_HOSTS", "").strip(),
+            )
+            if p
+        ),
+        url_recapture_poll_seconds=float(source.get("URL_RECAPTURE_POLL_SECONDS", "60")),
         embedding_provider=(
             source.get("OSKNOW_EMBEDDING_PROVIDER", "deterministic").strip().lower()
             or "deterministic"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/osknow/osknow/services/core/internal/domain"
 )
@@ -44,10 +45,12 @@ type UpdateDocumentInput struct {
 
 // DocumentService implementa os casos de uso de documentos e versionamento imutável.
 type DocumentService struct {
-	access  NotebookAccessResolver
-	docRepo domain.DocumentRepository
-	indexer domain.IndexingPublisher
-	quotas  domain.QuotaChecker
+	access       NotebookAccessResolver
+	docRepo      domain.DocumentRepository
+	indexer      domain.IndexingPublisher
+	quotas       domain.QuotaChecker
+	productivity ProductivityDocumentHook
+	webhooks     domain.WebhookEventPublisher
 }
 
 // NewDocumentService instancia o serviço de documentos.
@@ -67,6 +70,18 @@ func (s *DocumentService) WithIndexer(indexer domain.IndexingPublisher) *Documen
 // WithQuotaChecker configura o validador de quotas multi-tenant.
 func (s *DocumentService) WithQuotaChecker(quotas domain.QuotaChecker) *DocumentService {
 	s.quotas = quotas
+	return s
+}
+
+// WithProductivity configura o hook de recentes e backlinks automáticos.
+func (s *DocumentService) WithProductivity(hook ProductivityDocumentHook) *DocumentService {
+	s.productivity = hook
+	return s
+}
+
+// WithWebhookPublisher configura o publicador de eventos assíncronos de webhook.
+func (s *DocumentService) WithWebhookPublisher(pub domain.WebhookEventPublisher) *DocumentService {
+	s.webhooks = pub
 	return s
 }
 
@@ -113,6 +128,9 @@ func (s *DocumentService) GetDocument(ctx context.Context, userID, workspaceID, 
 		return nil, err
 	}
 	doc.EffectiveAccess = effectiveAccess
+	if s.productivity != nil {
+		s.productivity.RecordRecentAccessBestEffort(ctx, userID, workspaceID, doc.ID)
+	}
 	return doc, nil
 }
 
@@ -167,7 +185,18 @@ func (s *DocumentService) CreateDocument(ctx context.Context, input CreateDocume
 		return nil, err
 	}
 	doc.EffectiveAccess = effectiveAccess
+	if s.productivity != nil {
+		s.productivity.SyncDocumentBacklinksBestEffort(ctx, doc.WorkspaceID, doc.ID, doc.Title, doc.Content)
+	}
 	s.publishIndexingBestEffort(ctx, *doc)
+	s.publishWebhookBestEffort(ctx, domain.WebhookEventDocumentCreated, doc.WorkspaceID, map[string]any{
+		"document_id":     doc.ID,
+		"notebook_id":     doc.NotebookID,
+		"title":           doc.Title,
+		"current_version": doc.CurrentVersion,
+		"origin":          doc.Origin,
+		"actor_user_id":   input.UserID,
+	})
 	return doc, nil
 }
 
@@ -242,7 +271,20 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, input UpdateDocume
 		return nil, err
 	}
 	doc.EffectiveAccess = effectiveAccess
+	if s.productivity != nil {
+		s.productivity.SyncDocumentBacklinksBestEffort(ctx, doc.WorkspaceID, doc.ID, doc.Title, doc.Content)
+	}
 	s.publishIndexingBestEffort(ctx, *doc)
+	payload := map[string]any{
+		"document_id":     doc.ID,
+		"notebook_id":     doc.NotebookID,
+		"title":           doc.Title,
+		"current_version": doc.CurrentVersion,
+		"origin":          doc.Origin,
+		"actor_user_id":   input.UserID,
+	}
+	s.publishWebhookBestEffort(ctx, domain.WebhookEventDocumentUpdated, doc.WorkspaceID, payload)
+	s.publishWebhookBestEffort(ctx, domain.WebhookEventDocumentVersioned, doc.WorkspaceID, payload)
 	return doc, nil
 }
 
@@ -268,7 +310,16 @@ func (s *DocumentService) DeleteDocument(ctx context.Context, userID, workspaceI
 		return fmt.Errorf("%w: permissão Leitura e Edição necessária para excluir este documento", domain.ErrForbidden)
 	}
 
-	return s.docRepo.SoftDeleteDocument(ctx, workspaceID, documentID)
+	if err := s.docRepo.SoftDeleteDocument(ctx, workspaceID, documentID); err != nil {
+		return err
+	}
+	s.publishWebhookBestEffort(ctx, domain.WebhookEventDocumentDeleted, workspaceID, map[string]any{
+		"document_id":   documentID,
+		"notebook_id":   doc.NotebookID,
+		"title":         doc.Title,
+		"actor_user_id": userID,
+	})
+	return nil
 }
 
 // ListDocumentVersions lista o histórico imutável de versões de um documento.
@@ -345,5 +396,22 @@ func (s *DocumentService) publishIndexingBestEffort(ctx context.Context, doc dom
 		VersionNumber: doc.CurrentVersion,
 		Title:         doc.Title,
 		Content:       doc.Content,
+	})
+}
+
+func (s *DocumentService) publishWebhookBestEffort(ctx context.Context, eventType, workspaceID string, payload map[string]any) {
+	if s.webhooks == nil {
+		return
+	}
+	deliveryID, err := generateRandomHex(16)
+	if err != nil {
+		deliveryID = fmt.Sprintf("evt-%d", time.Now().UTC().UnixNano())
+	}
+	_ = s.webhooks.PublishWebhookEvent(ctx, domain.WebhookEventMessage{
+		DeliveryID:  deliveryID,
+		WorkspaceID: workspaceID,
+		EventType:   eventType,
+		OccurredAt:  time.Now().UTC(),
+		Payload:     payload,
 	})
 }

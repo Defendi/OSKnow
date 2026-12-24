@@ -27,7 +27,9 @@ Antes de sair salvando tudo, Marina entendeu a lógica simples de organização 
   *(Ao lado do `+`, o ícone `✎` renomeia e o `×` exclui quando necessário.)*
 - **Documentos** são as **folhas** dentro do caderno.
 
-Para escrever sua primeira nota do zero, Marina abriu o caderno `Arquitetura & Design` e clicou em **+ Novo Documento**. Digitou um título, escreveu o texto em Markdown (ou texto simples mesmo) e clicou em **Criar documento**.
+Para escrever sua primeira nota do zero, Marina abriu o caderno `Arquitetura & Design` e clicou em **+ Novo Documento** — ou escolheu um modelo pronto em **Templates** para não começar da folha em branco.
+
+No editor, ela contou com uma **barra de formatação (Toolbar)**, o modo **Split View** (que mostra o texto Markdown à esquerda e a pré-visualização formatada à direita em tempo real) e **Drag & Drop** para arrastar imagens ou arquivos diretamente para dentro da nota como anexos. Ao terminar, clicou em **Criar documento**.
 
 > **Dica de organização em lote:** Precisa mover várias notas de um caderno para outro? Marque a caixinha ao lado dos documentos desejados. Uma barra vai aparecer no topo permitindo escolher o caderno de destino e clicar em **Mover selecionados**.
 
@@ -74,9 +76,15 @@ Enquanto os arquivos eram processados em segundo plano, a tabela mostrava o stat
 
 Com dezenas de documentos salvos, Marina precisou achar uma citação que tinha lido dias antes, mas não lembrava o título nem as palavras exatas.
 
-Ela apertou **`Ctrl + K`** (ou **`Cmd + K`** no Mac) — o mesmo que clicar em **Buscar (Ctrl+K)** na barra superior.
+Ela apertou **`Ctrl + K`** (ou **`Cmd + K`** no Mac) para abrir a **Command Palette**, onde consegue tanto buscar documentos quanto acionar comandos rápidos do Workspace sem tirar as mãos do teclado.
 
-A janela de busca se abriu com quatro modos no seletor ao lado do campo de texto:
+Na barra lateral, Marina também passou a usar três atalhos de produtividade:
+
+- **Favoritos:** fixa as notas mais consultadas no topo do seu dia.
+- **Recentes:** volta rapidamente aos últimos documentos abertos.
+- **Lixeira (30 dias):** guarda notas excluídas por até 30 dias antes da remoção definitiva, permitindo restaurar qualquer arquivo apagado por engano.
+
+A janela de busca oferece quatro modos no seletor ao lado do campo de texto:
 
 - **Híbrida** *(padrão)* — junta busca por palavras exatas com busca por sentido/contexto. É a melhor escolha para quase tudo.
 - **Textual** — procura exatamente as palavras que você digitou.
@@ -110,6 +118,18 @@ No painel direito (**Inspetor**), lá embaixo em **Documentos Relacionados**:
 2. Clicou em **Vincular**.
 
 Pronto! Agora as duas notas têm uma ponte direta entre si: um clique no nome leva de uma para a outra. E se um dia o vínculo não fizer mais sentido, basta clicar no **`×`** ao lado para remover.
+
+Marina também descobriu os **Backlinks automáticos**: sempre que ela escreve `[[Título da Nota]]` dentro do texto, o OSKnow cria a ligação automaticamente e lista no painel de Backlinks todas as notas que citam aquela página.
+
+---
+
+## 7.1 Exportando notas, compartilhando links e conectando Webhooks
+
+Quando precisou levar uma coleção de estudos para fora do OSKnow ou mostrar uma nota para um colega sem conta na plataforma, Marina usou três recursos práticos:
+
+- **Exportar (Markdown, ZIP, PDF e OneNote):** permite baixar um único documento, um caderno inteiro ou o Workspace completo nos formatos `.md`, `.zip`, `.pdf` ou compatível com **OneNote**.
+- **Compartilhar link público (`/share/...`):** gera um endereço somente leitura (com prazo de validade opcional e revogação a qualquer momento) para enviar a qualquer pessoa.
+- **Webhooks e Recaptura Periódica:** para quem automatiza fluxos externos, o Workspace permite configurar **Webhooks** (assinados com HMAC-SHA256) notificando criações/atualizações de notas e agendar a recaptura automática de páginas web salvas.
 
 ---
 

@@ -9,6 +9,7 @@ type Document struct {
 	NotebookID      string     `json:"notebook_id"`
 	Title           string     `json:"title"`
 	Origin          string     `json:"origin"`
+	SourceURL       string     `json:"source_url,omitempty"`
 	Categories      []string   `json:"categories"`
 	Tags            []string   `json:"tags"`
 	CurrentVersion  int        `json:"current_version"`

@@ -156,6 +156,16 @@ Como era a primeira vez dela:
 
 Num piscar de olhos, o OSKnow criou automaticamente o primeiro **Workspace pessoal** de Marina e abriu o painel principal.
 
+> **Credenciais padrão para testes em ambiente local (LLDAP de desenvolvimento):**
+> Quando o serviço LLDAP local está ativo via `docker-compose.yml` (`scripts/lldap-init.sh`), duas contas de exemplo ficam disponíveis na aba **Conta Corporativa** exclusivamente para desenvolvimento e testes locais:
+>
+> | Perfil | Usuário | Senha padrão (local) |
+> | :--- | :--- | :--- |
+> | Administrador da plataforma | `admin.gotryx` | `Admin@123456` |
+> | Usuário padrão | `cliente.gotryx` | `Cliente@123456` |
+>
+> **Atenção:** essas credenciais são **exclusivas para ambiente local de desenvolvimento**. Nunca utilize senhas padrão em servidores expostos ou ambientes de produção.
+
 ---
 
 ## Se algo tropeçar

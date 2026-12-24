@@ -1,15 +1,26 @@
 import { type ThemeMode, toggleTheme } from '@/application/theme';
+import { renderMarkdownToSafeHtml } from '@/domain/markdown';
 import {
   type Collection,
+  type DocumentAttachment,
+  type DocumentBacklinksResult,
   type DocumentDiff,
   type DocumentItem,
   type DocumentRelation,
+  type DocumentURLSchedule,
   type DocumentVersion,
+  type ExportDocumentsInput,
+  type ExportScope,
+  type FavoriteDocument,
   type ImportBatch,
   type ImportJob,
+  type NoteTemplate,
   type Notebook,
+  type RecaptureInterval,
+  type RecentDocument,
   type SearchHit,
   type SearchMode,
+  type TrashDocument,
   type User,
   type Workspace,
   type WorkspaceQuota,
@@ -17,18 +28,36 @@ import {
   isPlatformAdmin,
   isWorkspaceAdmin,
 } from '@/domain/models';
-import { renderSafeMarkdown } from '@/domain/security';
 import { type ApiClient, ApiError } from '@/infrastructure/api-client';
+import { getCachedPublicConfig } from '@/infrastructure/public-config';
 import {
   type AdminPanelState,
   type AdminPanelTab,
   buildAdminPanelModal,
   createInitialAdminPanelState,
 } from '@/presentation/admin-panel-modal';
+import { buildBacklinksPanel } from '@/presentation/backlinks-panel';
+import {
+  type CommandPaletteModalState,
+  buildCommandPaletteModal,
+  createInitialCommandPaletteState,
+} from '@/presentation/command-palette-modal';
 import {
   type CredentialsModalState,
   buildCredentialsModal,
 } from '@/presentation/credentials-modal';
+import { type DiffViewMode, buildDiffViewModal } from '@/presentation/diff-view';
+import {
+  type EditorViewMode,
+  attachDropAndPasteHandlers,
+  buildEditorToolbar,
+  insertAttachmentMarkdown,
+} from '@/presentation/editor-toolbar';
+import {
+  type ExportModalState,
+  buildExportModal,
+  createInitialExportModalState,
+} from '@/presentation/export-modal';
 import { type OpsModalState, buildOpsModal } from '@/presentation/ops-modal';
 import {
   type ProfileModalState,
@@ -36,6 +65,17 @@ import {
   createInitialProfileModalState,
   hydrateProfileState,
 } from '@/presentation/profile-modal';
+import {
+  type ShareModalState,
+  buildShareModal,
+  createInitialShareModalState,
+} from '@/presentation/share-modal';
+import { applyTemplatePlaceholders, buildTemplatesModal } from '@/presentation/templates-modal';
+import {
+  type TrashModalState,
+  buildTrashModal,
+  createInitialTrashModalState,
+} from '@/presentation/trash-modal';
 import { buildUserContextMenu, getUserInitials } from '@/presentation/user-context-menu';
 import {
   type WikiModalState,
@@ -87,15 +127,36 @@ interface BackofficeState {
   activeDocument: DocumentItem | null;
   versions: DocumentVersion[];
   relations: DocumentRelation[];
+  attachments: DocumentAttachment[];
+  favorites: FavoriteDocument[];
+  recents: RecentDocument[];
+  backlinks: DocumentBacklinksResult | null;
+  commandPaletteOpen: boolean;
+  commandPaletteState: CommandPaletteModalState;
+  trashModalOpen: boolean;
+  trashState: TrashModalState;
+  exportModalOpen: boolean;
+  exportState: ExportModalState;
+  shareModalOpen: boolean;
+  shareState: ShareModalState;
+  templates: NoteTemplate[];
+  templatesModalMode: 'pick' | 'save' | null;
+  templateDraftName: string;
+  templateDraftContent: string;
+  newDocInitialTitle: string;
+  newDocInitialContent: string;
+  editorMode: EditorViewMode;
   previewVersion: DocumentVersion | null;
   isEditing: boolean;
   isCreatingDoc: boolean;
   selectedDocIds: string[];
   moveTargetNotebookId: string;
   diffModalOpen: boolean;
+  diffMode: DiffViewMode;
   diffFromVersion: number;
   diffToVersion: number;
   diffResult: DocumentDiff | null;
+  recaptureSchedule: DocumentURLSchedule | null;
   bannerError: { status: number; message: string } | null;
   conflictNotice: string | null;
   searchOpen: boolean;
@@ -154,15 +215,36 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     activeDocument: null,
     versions: [],
     relations: [],
+    attachments: [],
+    favorites: [],
+    recents: [],
+    backlinks: null,
+    commandPaletteOpen: false,
+    commandPaletteState: createInitialCommandPaletteState(),
+    trashModalOpen: false,
+    trashState: createInitialTrashModalState(),
+    exportModalOpen: false,
+    exportState: createInitialExportModalState(),
+    shareModalOpen: false,
+    shareState: createInitialShareModalState(),
+    templates: [],
+    templatesModalMode: null,
+    templateDraftName: '',
+    templateDraftContent: '',
+    newDocInitialTitle: '',
+    newDocInitialContent: '',
+    editorMode: 'split',
     previewVersion: null,
     isEditing: false,
     isCreatingDoc: false,
     selectedDocIds: [],
     moveTargetNotebookId: '',
     diffModalOpen: false,
+    diffMode: 'unified',
     diffFromVersion: 1,
     diffToVersion: 1,
     diffResult: null,
+    recaptureSchedule: null,
     bannerError: null,
     conflictNotice: null,
     searchOpen: false,
@@ -246,6 +328,10 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
           st.workspaces = wsList;
           break;
         }
+        case 'webhooks': {
+          st.webhooks = await api.listAdminWebhooks();
+          break;
+        }
         case 'usability': {
           const [analytics, wsList] = await Promise.all([
             api.getAdminUsabilityAnalytics({
@@ -309,19 +395,43 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     state.documents = [];
     state.activeDocument = null;
     state.versions = [];
+    state.backlinks = null;
+    state.favorites = [];
+    state.recents = [];
+    state.trashState = createInitialTrashModalState();
     state.previewVersion = null;
     state.isEditing = false;
     state.isCreatingDoc = false;
 
     try {
-      const [collections, notebooks, quota] = await Promise.all([
+      const loadFavorites =
+        typeof api.listFavorites === 'function'
+          ? api.listFavorites(workspaceId).catch(() => [])
+          : Promise.resolve([]);
+      const loadRecents =
+        typeof api.listRecents === 'function'
+          ? api.listRecents(workspaceId, 10).catch(() => [])
+          : Promise.resolve([]);
+      const loadTrash =
+        typeof api.listTrash === 'function'
+          ? api.listTrash(workspaceId).catch(() => ({ retention_days: 30, items: [] }))
+          : Promise.resolve({ retention_days: 30, items: [] });
+
+      const [collections, notebooks, quota, favorites, recents, trashRes] = await Promise.all([
         api.listCollections(workspaceId),
         api.listNotebooks(workspaceId),
         api.getWorkspaceQuota(workspaceId).catch(() => null),
+        loadFavorites,
+        loadRecents,
+        loadTrash,
       ]);
       state.collections = collections;
       state.notebooks = notebooks;
       state.quota = quota;
+      state.favorites = favorites;
+      state.recents = recents;
+      state.trashState.retentionDays = trashRes.retention_days;
+      state.trashState.items = trashRes.items;
 
       if (collections.length > 0 && collections[0]) {
         state.activeCollectionId = collections[0].id;
@@ -348,6 +458,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     state.activeDocument = null;
     state.versions = [];
     state.relations = [];
+    state.backlinks = null;
     state.selectedDocIds = [];
     state.previewVersion = null;
     state.isEditing = false;
@@ -373,14 +484,41 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     state.isCreatingDoc = false;
 
     try {
-      const [doc, versions, relations] = await Promise.all([
+      const loadAttachments =
+        typeof api.listDocumentAttachments === 'function'
+          ? api.listDocumentAttachments(state.activeWorkspaceId, documentId).catch(() => [])
+          : Promise.resolve([]);
+      const loadBacklinks =
+        typeof api.listBacklinks === 'function'
+          ? api.listBacklinks(state.activeWorkspaceId, documentId).catch(() => null)
+          : Promise.resolve(null);
+      const loadSchedule =
+        typeof api.getDocumentRecaptureSchedule === 'function'
+          ? api.getDocumentRecaptureSchedule(state.activeWorkspaceId, documentId).catch(() => null)
+          : Promise.resolve(null);
+      const [doc, versions, relations, attachments, backlinks, schedule] = await Promise.all([
         api.getDocument(state.activeWorkspaceId, documentId),
         api.listDocumentVersions(state.activeWorkspaceId, documentId),
         api.listDocumentRelations(state.activeWorkspaceId, documentId).catch(() => []),
+        loadAttachments,
+        loadBacklinks,
+        loadSchedule,
       ]);
       state.activeDocument = doc;
       state.versions = versions;
       state.relations = relations;
+      state.attachments = attachments;
+      state.backlinks = backlinks;
+      state.recaptureSchedule = schedule;
+      if (typeof api.listRecents === 'function') {
+        api
+          .listRecents(state.activeWorkspaceId, 10)
+          .then((items) => {
+            state.recents = items;
+            render();
+          })
+          .catch(() => undefined);
+      }
       render();
     } catch (err: unknown) {
       handleApiError(err);
@@ -430,6 +568,11 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         state.credentialsState.apiKeys = await api.listAPIKeys(state.activeWorkspaceId);
       } else {
         state.credentialsState.apiKeys = [];
+      }
+      if (typeof api.listWebhooks === 'function') {
+        state.credentialsState.webhooks = await api
+          .listWebhooks(state.activeWorkspaceId)
+          .catch(() => []);
       }
       render();
     } catch (err: unknown) {
@@ -496,25 +639,117 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     }
   };
 
+  const openNoteByReference = async (documentId: string, notebookId: string): Promise<void> => {
+    if (notebookId && notebookId !== state.activeNotebookId) {
+      state.activeNotebookId = notebookId;
+      const nb = state.notebooks.find((n) => n.id === notebookId);
+      if (nb) {
+        state.activeCollectionId = nb.collection_id;
+      }
+      state.documents = await api.listDocuments(state.activeWorkspaceId, notebookId);
+    }
+    await selectDocument(documentId);
+  };
+
+  const refreshTrash = async (): Promise<void> => {
+    if (typeof api.listTrash !== 'function' || !state.activeWorkspaceId) {
+      return;
+    }
+    state.trashState.loading = true;
+    state.trashState.error = null;
+    render();
+    try {
+      const res = await api.listTrash(state.activeWorkspaceId);
+      state.trashState.retentionDays = res.retention_days;
+      state.trashState.items = res.items;
+    } catch (err: unknown) {
+      state.trashState.error = err instanceof Error ? err.message : 'Erro ao carregar Lixeira.';
+    } finally {
+      state.trashState.loading = false;
+      render();
+    }
+  };
+
+  const openTrashModal = async (): Promise<void> => {
+    state.trashModalOpen = true;
+    state.trashState.confirmPurgeDocId = null;
+    await refreshTrash();
+  };
+
+  const toggleFavoriteDocument = async (doc: DocumentItem): Promise<void> => {
+    if (!state.activeWorkspaceId) return;
+    const isFav = state.favorites.some((f) => f.document_id === doc.id);
+    try {
+      if (isFav && typeof api.removeFavorite === 'function') {
+        await api.removeFavorite(state.activeWorkspaceId, doc.id);
+        state.favorites = state.favorites.filter((f) => f.document_id !== doc.id);
+      } else if (!isFav && typeof api.addFavorite === 'function') {
+        await api.addFavorite(state.activeWorkspaceId, doc.id);
+        if (typeof api.listFavorites === 'function') {
+          state.favorites = await api.listFavorites(state.activeWorkspaceId);
+        } else {
+          state.favorites = [
+            {
+              document_id: doc.id,
+              notebook_id: doc.notebook_id,
+              title: doc.title,
+              updated_at: doc.updated_at ?? '',
+              favorited_at: new Date().toISOString(),
+            },
+            ...state.favorites,
+          ];
+        }
+      }
+      render();
+    } catch (err: unknown) {
+      handleApiError(err);
+    }
+  };
+
+  const openCommandPalette = (): void => {
+    const activeEl = document.activeElement;
+    state.commandPaletteState = createInitialCommandPaletteState();
+    state.commandPaletteState.previousFocusEl = activeEl instanceof HTMLElement ? activeEl : null;
+    state.commandPaletteOpen = true;
+    render();
+  };
+
   const onKeyDown = (event: KeyboardEvent): void => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      state.searchOpen = !state.searchOpen;
-      render();
+      if (state.commandPaletteOpen) {
+        const prev = state.commandPaletteState.previousFocusEl;
+        state.commandPaletteOpen = false;
+        state.commandPaletteState.previousFocusEl = null;
+        render();
+        if (prev && typeof prev.focus === 'function') {
+          prev.focus();
+        }
+      } else {
+        openCommandPalette();
+      }
     } else if (
       event.key === 'Escape' &&
-      (state.userContextMenuOpen ||
+      (state.commandPaletteOpen ||
+        state.trashModalOpen ||
+        state.userContextMenuOpen ||
         state.profileModalOpen ||
         state.workspacesModalOpen ||
         state.wikiModalOpen ||
         state.searchOpen ||
         state.importModalOpen ||
         state.diffModalOpen ||
+        state.templatesModalMode !== null ||
         state.credentialsModalOpen ||
         state.adminPanelModalOpen ||
         state.opsModalOpen ||
         state.modal)
     ) {
+      const prevFocus = state.commandPaletteOpen ? state.commandPaletteState.previousFocusEl : null;
+      state.commandPaletteOpen = false;
+      state.commandPaletteState.previousFocusEl = null;
+      state.trashModalOpen = false;
+      state.trashState.confirmPurgeDocId = null;
       state.userContextMenuOpen = false;
       state.profileModalOpen = false;
       state.workspacesModalOpen = false;
@@ -522,11 +757,15 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       state.searchOpen = false;
       state.importModalOpen = false;
       state.diffModalOpen = false;
+      state.templatesModalMode = null;
       state.credentialsModalOpen = false;
       state.opsModalOpen = false;
       state.adminPanelModalOpen = false;
       state.modal = null;
       render();
+      if (prevFocus && typeof prevFocus.focus === 'function') {
+        prevFocus.focus();
+      }
     }
   };
   window.addEventListener('keydown', onKeyDown);
@@ -556,6 +795,263 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     container.appendChild(layout);
 
+    if (state.commandPaletteOpen) {
+      const activeNb = state.notebooks.find((n) => n.id === state.activeNotebookId);
+      const canCreate = Boolean(activeNb && canEditResource(activeNb.effective_access));
+      container.appendChild(
+        buildCommandPaletteModal({
+          state: state.commandPaletteState,
+          user: state.user,
+          theme: state.theme,
+          workspaces: state.workspaces,
+          activeWorkspaceId: state.activeWorkspaceId,
+          documents: state.documents,
+          favorites: state.favorites,
+          recents: state.recents,
+          canCreateNote: canCreate,
+          onOpenNote: (docId, nbId) => {
+            void openNoteByReference(docId, nbId);
+          },
+          onSwitchWorkspace: (wsId) => {
+            void loadWorkspaceData(wsId);
+          },
+          onCreateNote: () => {
+            state.isCreatingDoc = true;
+            state.isEditing = false;
+            state.previewVersion = null;
+            state.newDocInitialTitle = '';
+            state.newDocInitialContent = '';
+            render();
+          },
+          onOpenTrash: () => {
+            void openTrashModal();
+          },
+          onOpenSearch: () => {
+            state.searchOpen = true;
+            render();
+          },
+          onOpenImports: () => {
+            void openImportModal();
+          },
+          onOpenCredentials: () => {
+            state.credentialsModalOpen = true;
+            void loadCredentialsData();
+          },
+          onOpenWorkspaces: () => {
+            state.workspacesModalOpen = true;
+            render();
+          },
+          onOpenWiki: () => {
+            state.wikiModalOpen = true;
+            render();
+          },
+          onOpenProfile: () => {
+            state.profileModalOpen = true;
+            render();
+          },
+          onOpenOps: () => {
+            state.opsModalOpen = true;
+            void loadOpsData();
+          },
+          onOpenAdminPanel: () => {
+            state.adminPanelModalOpen = true;
+            void loadAdminTabData(state.adminPanelState.activeTab);
+          },
+          onToggleTheme: () => {
+            state.theme = toggleTheme();
+            render();
+          },
+          onSearchRemote: (query) => {
+            if (typeof api.searchDocuments !== 'function' || !state.activeWorkspaceId) {
+              return;
+            }
+            state.commandPaletteState.searching = true;
+            api
+              .searchDocuments(state.activeWorkspaceId, {
+                query,
+                mode: 'hybrid',
+                limit: 8,
+              })
+              .then((res) => {
+                if (state.commandPaletteState.query.trim() === query) {
+                  state.commandPaletteState.remoteHits = res.items;
+                  state.commandPaletteState.searching = false;
+                  if (state.commandPaletteOpen) {
+                    render();
+                  }
+                }
+              })
+              .catch(() => {
+                state.commandPaletteState.searching = false;
+              });
+          },
+          onClose: () => {
+            state.commandPaletteOpen = false;
+            render();
+          },
+        }),
+      );
+    }
+    if (state.trashModalOpen) {
+      container.appendChild(
+        buildTrashModal({
+          state: state.trashState,
+          onRestore: async (item: TrashDocument) => {
+            if (typeof api.restoreTrashDocument !== 'function') return;
+            state.trashState.error = null;
+            try {
+              const restored = await api.restoreTrashDocument(
+                state.activeWorkspaceId,
+                item.document_id,
+              );
+              state.trashState.items = state.trashState.items.filter(
+                (t) => t.document_id !== item.document_id,
+              );
+              state.trashModalOpen = false;
+              state.quota = await api
+                .getWorkspaceQuota(state.activeWorkspaceId)
+                .catch(() => state.quota);
+              await openNoteByReference(restored.id, restored.notebook_id);
+            } catch (err: unknown) {
+              state.trashState.error =
+                err instanceof Error ? err.message : 'Não foi possível restaurar o documento.';
+              render();
+            }
+          },
+          onPurge: async (item: TrashDocument) => {
+            if (typeof api.purgeTrashDocument !== 'function') return;
+            state.trashState.error = null;
+            try {
+              await api.purgeTrashDocument(state.activeWorkspaceId, item.document_id);
+              state.trashState.items = state.trashState.items.filter(
+                (t) => t.document_id !== item.document_id,
+              );
+              state.trashState.confirmPurgeDocId = null;
+              render();
+            } catch (err: unknown) {
+              state.trashState.error =
+                err instanceof Error
+                  ? err.message
+                  : 'Não foi possível excluir permanentemente o documento.';
+              render();
+            }
+          },
+          onRefresh: refreshTrash,
+          onClose: () => {
+            state.trashModalOpen = false;
+            state.trashState.confirmPurgeDocId = null;
+            render();
+          },
+          onRender: render,
+        }),
+      );
+    }
+    if (state.exportModalOpen) {
+      const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+      container.appendChild(
+        buildExportModal({
+          state: state.exportState,
+          activeDocument: state.activeDocument,
+          documents: state.documents,
+          notebooks: state.notebooks,
+          workspaceName: activeWs?.name ?? '',
+          onExport: async (payload: ExportDocumentsInput) => {
+            if (typeof api.exportDocuments !== 'function') return;
+            state.exportState.loading = true;
+            state.exportState.error = null;
+            state.exportState.successMessage = null;
+            render();
+            try {
+              const result = await api.exportDocuments(state.activeWorkspaceId, payload);
+              const blobUrl = URL.createObjectURL(result.blob);
+              const anchor = document.createElement('a');
+              anchor.href = blobUrl;
+              anchor.download = result.filename;
+              document.body.appendChild(anchor);
+              anchor.click();
+              anchor.remove();
+              URL.revokeObjectURL(blobUrl);
+              state.exportState.successMessage = `Arquivo "${result.filename}" gerado com sucesso.`;
+            } catch (err: unknown) {
+              state.exportState.error =
+                err instanceof Error ? err.message : 'Não foi possível concluir a exportação.';
+            } finally {
+              state.exportState.loading = false;
+              render();
+            }
+          },
+          onPrintCurrent: () => {
+            state.exportModalOpen = false;
+            render();
+            window.print();
+          },
+          onClose: () => {
+            state.exportModalOpen = false;
+            render();
+          },
+          onRender: render,
+        }),
+      );
+    }
+    if (state.shareModalOpen && state.activeDocument) {
+      const targetDoc = state.activeDocument;
+      const canManageShare = canEditResource(targetDoc.effective_access);
+      container.appendChild(
+        buildShareModal({
+          state: state.shareState,
+          documentTitle: targetDoc.title,
+          canManage: canManageShare,
+          onCreate: async (payload) => {
+            if (typeof api.createShareLink !== 'function') return;
+            state.shareState.creating = true;
+            state.shareState.error = null;
+            state.shareState.copiedFeedback = false;
+            render();
+            try {
+              const created = await api.createShareLink(
+                state.activeWorkspaceId,
+                targetDoc.id,
+                payload,
+              );
+              state.shareState.newlyCreated = created;
+              state.shareState.labelInput = '';
+              state.shareState.links = [created.share_link, ...state.shareState.links];
+            } catch (err: unknown) {
+              state.shareState.error =
+                err instanceof Error ? err.message : 'Não foi possível criar o link público.';
+            } finally {
+              state.shareState.creating = false;
+              render();
+            }
+          },
+          onRevoke: async (linkId) => {
+            if (typeof api.revokeShareLink !== 'function') return;
+            state.shareState.revokingId = linkId;
+            state.shareState.error = null;
+            render();
+            try {
+              await api.revokeShareLink(state.activeWorkspaceId, targetDoc.id, linkId);
+              const revokedAt = new Date().toISOString();
+              state.shareState.links = state.shareState.links.map((item) =>
+                item.id === linkId ? { ...item, is_active: false, revoked_at: revokedAt } : item,
+              );
+            } catch (err: unknown) {
+              state.shareState.error =
+                err instanceof Error ? err.message : 'Não foi possível revogar o link.';
+            } finally {
+              state.shareState.revokingId = null;
+              render();
+            }
+          },
+          onClose: () => {
+            state.shareModalOpen = false;
+            state.shareState.newlyCreated = null;
+            render();
+          },
+          onRender: render,
+        }),
+      );
+    }
     if (state.searchOpen) {
       container.appendChild(buildSearchModal());
     }
@@ -564,6 +1060,50 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     }
     if (state.diffModalOpen) {
       container.appendChild(buildDiffModal());
+    }
+    if (state.templatesModalMode) {
+      const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+      container.appendChild(
+        buildTemplatesModal({
+          templates: state.templates,
+          mode: state.templatesModalMode,
+          initialName: state.templateDraftName,
+          initialContent: state.templateDraftContent,
+          isWorkspaceSuspended: activeWs?.status === 'suspended',
+          onSelectTemplate: (tpl) => {
+            state.templatesModalMode = null;
+            state.newDocInitialTitle = tpl.name;
+            state.newDocInitialContent = applyTemplatePlaceholders(tpl.content, tpl.name);
+            state.isCreatingDoc = true;
+            state.isEditing = false;
+            state.previewVersion = null;
+            render();
+          },
+          onCreateTemplate: async (payload) => {
+            try {
+              await api.createTemplate(state.activeWorkspaceId, payload);
+              state.templates = await api.listTemplates(state.activeWorkspaceId);
+              state.templatesModalMode = null;
+              render();
+            } catch (err: unknown) {
+              handleApiError(err);
+            }
+          },
+          onDeleteTemplate: async (templateId) => {
+            try {
+              await api.deleteTemplate(state.activeWorkspaceId, templateId);
+              state.templates = await api.listTemplates(state.activeWorkspaceId);
+              render();
+            } catch (err: unknown) {
+              handleApiError(err);
+            }
+          },
+          onClose: () => {
+            state.templatesModalMode = null;
+            render();
+          },
+        }),
+      );
     }
     if (state.credentialsModalOpen) {
       const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
@@ -720,11 +1260,18 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     header.className = 'sidebar-header';
     const brand = document.createElement('div');
     brand.className = 'brand-row';
+    const publicConfig = getCachedPublicConfig();
     const mark = document.createElement('img');
-    mark.src = state.theme === 'dark' ? '/images/osknow-mark-dark.svg' : '/images/osknow-mark.svg';
-    mark.alt = 'OSKnow';
+    const customLogo =
+      state.theme === 'dark'
+        ? publicConfig.logo_dark_url || publicConfig.logo_light_url
+        : publicConfig.logo_light_url || publicConfig.logo_dark_url;
+    mark.src =
+      customLogo ||
+      (state.theme === 'dark' ? '/images/osknow-mark-dark.svg' : '/images/osknow-mark.svg');
+    mark.alt = publicConfig.app_name || 'OSKnow';
     const title = document.createElement('span');
-    title.textContent = 'OSKnow';
+    title.textContent = publicConfig.app_name || 'OSKnow';
     brand.append(mark, title);
     header.appendChild(brand);
     sidebar.appendChild(header);
@@ -763,6 +1310,82 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     const scroll = document.createElement('div');
     scroll.className = 'sidebar-scroll';
+
+    // Seção Favoritos
+    const favSection = document.createElement('div');
+    favSection.className = 'sidebar-quick-section';
+    favSection.setAttribute('data-testid', 'sidebar-favorites-section');
+    const favHeader = document.createElement('div');
+    favHeader.className = 'section-header';
+    const favTitle = document.createElement('span');
+    favTitle.textContent = `★ Favoritos (${state.favorites.length})`;
+    favHeader.appendChild(favTitle);
+    favSection.appendChild(favHeader);
+
+    if (state.favorites.length === 0) {
+      const noFav = document.createElement('p');
+      noFav.className = 'sidebar-quick-empty';
+      noFav.textContent = 'Nenhuma nota favoritada.';
+      favSection.appendChild(noFav);
+    } else {
+      for (const fav of state.favorites) {
+        const favBtn = document.createElement('button');
+        favBtn.type = 'button';
+        favBtn.className = `tree-item sidebar-quick-item${state.activeDocument?.id === fav.document_id ? ' active' : ''}`;
+        favBtn.setAttribute('data-testid', `sidebar-favorite-${fav.document_id}`);
+        favBtn.textContent = fav.title;
+        favBtn.addEventListener('click', () => {
+          void openNoteByReference(fav.document_id, fav.notebook_id);
+        });
+        favSection.appendChild(favBtn);
+      }
+    }
+    scroll.appendChild(favSection);
+
+    // Seção Recentes
+    const recSection = document.createElement('div');
+    recSection.className = 'sidebar-quick-section';
+    recSection.setAttribute('data-testid', 'sidebar-recents-section');
+    const recHeader = document.createElement('div');
+    recHeader.className = 'section-header';
+    const recTitle = document.createElement('span');
+    recTitle.textContent = 'Recentes';
+    recHeader.appendChild(recTitle);
+    recSection.appendChild(recHeader);
+
+    if (state.recents.length === 0) {
+      const noRec = document.createElement('p');
+      noRec.className = 'sidebar-quick-empty';
+      noRec.textContent = 'Nenhum acesso recente.';
+      recSection.appendChild(noRec);
+    } else {
+      for (const rec of state.recents.slice(0, 10)) {
+        const recBtn = document.createElement('button');
+        recBtn.type = 'button';
+        recBtn.className = `tree-item sidebar-quick-item${state.activeDocument?.id === rec.document_id ? ' active' : ''}`;
+        recBtn.setAttribute('data-testid', `sidebar-recent-${rec.document_id}`);
+        recBtn.textContent = rec.title;
+        recBtn.addEventListener('click', () => {
+          void openNoteByReference(rec.document_id, rec.notebook_id);
+        });
+        recSection.appendChild(recBtn);
+      }
+    }
+    scroll.appendChild(recSection);
+
+    // Atalho Lixeira (30 dias)
+    const trashSection = document.createElement('div');
+    trashSection.className = 'sidebar-quick-section';
+    const trashBtn = document.createElement('button');
+    trashBtn.type = 'button';
+    trashBtn.className = 'tree-item sidebar-trash-btn';
+    trashBtn.setAttribute('data-testid', 'sidebar-trash-btn');
+    trashBtn.textContent = `Lixeira (${state.trashState.items.length})`;
+    trashBtn.addEventListener('click', () => {
+      void openTrashModal();
+    });
+    trashSection.appendChild(trashBtn);
+    scroll.appendChild(trashSection);
 
     const colHeader = document.createElement('div');
     colHeader.className = 'section-header';
@@ -1084,6 +1707,16 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     const right = document.createElement('div');
     right.className = 'topbar-right';
 
+    const paletteBtn = document.createElement('button');
+    paletteBtn.type = 'button';
+    paletteBtn.className = 'btn btn-ghost btn-sm';
+    paletteBtn.setAttribute('data-testid', 'open-command-palette-btn');
+    paletteBtn.title = 'Abrir Paleta de Comandos (Ctrl+K / Cmd+K)';
+    paletteBtn.textContent = '⌘K Paleta';
+    paletteBtn.addEventListener('click', () => {
+      openCommandPalette();
+    });
+
     const searchBtn = document.createElement('button');
     searchBtn.type = 'button';
     searchBtn.className = 'btn btn-secondary btn-sm';
@@ -1116,7 +1749,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       render();
     });
 
-    right.append(searchBtn, themeBtn, toggleInspectorBtn);
+    right.append(paletteBtn, searchBtn, themeBtn, toggleInspectorBtn);
     topbar.append(left, right);
     main.appendChild(topbar);
 
@@ -1274,6 +1907,26 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         void openImportModal();
       });
 
+      const templatesBtn = document.createElement('button');
+      templatesBtn.type = 'button';
+      templatesBtn.className = 'btn btn-secondary btn-sm';
+      templatesBtn.setAttribute('data-testid', 'open-templates-btn');
+      templatesBtn.disabled = quotaBlocked;
+      templatesBtn.textContent = 'Templates';
+      templatesBtn.addEventListener('click', () => {
+        void (async () => {
+          try {
+            if (typeof api.listTemplates === 'function') {
+              state.templates = await api.listTemplates(state.activeWorkspaceId);
+            }
+            state.templatesModalMode = 'pick';
+            render();
+          } catch (err: unknown) {
+            handleApiError(err);
+          }
+        })();
+      });
+
       const newDocBtn = document.createElement('button');
       newDocBtn.type = 'button';
       newDocBtn.className = 'btn btn-primary btn-sm';
@@ -1281,13 +1934,15 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       newDocBtn.disabled = quotaBlocked;
       newDocBtn.textContent = '+ Novo Documento';
       newDocBtn.addEventListener('click', () => {
+        state.newDocInitialTitle = '';
+        state.newDocInitialContent = '';
         state.isCreatingDoc = true;
         state.isEditing = false;
         state.previewVersion = null;
         render();
       });
 
-      actionsWrap.append(importBtn, newDocBtn);
+      actionsWrap.append(importBtn, templatesBtn, newDocBtn);
       header.appendChild(actionsWrap);
     }
 
@@ -1307,7 +1962,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       return section;
     }
 
-    if (canWrite && state.selectedDocIds.length > 0) {
+    if (state.selectedDocIds.length > 0) {
       const targetNotebooks = state.notebooks.filter(
         (nb) => nb.id !== notebook.id && canEditResource(nb.effective_access),
       );
@@ -1325,41 +1980,60 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       controls.style.alignItems = 'center';
       controls.style.gap = '0.5rem';
 
-      const targetSelect = document.createElement('select');
-      targetSelect.className = 'select';
-      targetSelect.style.width = 'auto';
-      targetSelect.setAttribute('data-testid', 'batch-target-notebook');
-      for (const nb of targetNotebooks) {
-        const opt = document.createElement('option');
-        opt.value = nb.id;
-        opt.textContent = nb.name;
-        if (nb.id === state.moveTargetNotebookId) opt.selected = true;
-        targetSelect.appendChild(opt);
-      }
-      if (!state.moveTargetNotebookId && targetNotebooks[0]) {
-        state.moveTargetNotebookId = targetNotebooks[0].id;
-      }
-      targetSelect.addEventListener('change', () => {
-        state.moveTargetNotebookId = targetSelect.value;
+      const batchExportBtn = document.createElement('button');
+      batchExportBtn.type = 'button';
+      batchExportBtn.className = 'btn btn-secondary btn-sm';
+      batchExportBtn.setAttribute('data-testid', 'batch-export-btn');
+      batchExportBtn.textContent = 'Exportar selecionadas';
+      batchExportBtn.addEventListener('click', () => {
+        state.exportState = createInitialExportModalState(
+          'selection',
+          state.activeNotebookId,
+          state.selectedDocIds,
+        );
+        state.exportModalOpen = true;
+        render();
       });
+      controls.appendChild(batchExportBtn);
 
-      const moveBtn = document.createElement('button');
-      moveBtn.type = 'button';
-      moveBtn.className = 'btn btn-primary btn-sm';
-      moveBtn.setAttribute('data-testid', 'batch-move-submit');
-      moveBtn.disabled = targetNotebooks.length === 0;
-      moveBtn.textContent = 'Mover selecionados';
-      moveBtn.addEventListener('click', async () => {
-        const targetId = targetSelect.value || state.moveTargetNotebookId;
-        if (!targetId || state.selectedDocIds.length === 0) return;
-        try {
-          await api.moveDocuments(state.activeWorkspaceId, state.selectedDocIds, targetId);
-          state.selectedDocIds = [];
-          await selectNotebook(notebook.id);
-        } catch (err: unknown) {
-          handleApiError(err);
+      if (canWrite) {
+        const targetSelect = document.createElement('select');
+        targetSelect.className = 'select';
+        targetSelect.style.width = 'auto';
+        targetSelect.setAttribute('data-testid', 'batch-target-notebook');
+        for (const nb of targetNotebooks) {
+          const opt = document.createElement('option');
+          opt.value = nb.id;
+          opt.textContent = nb.name;
+          if (nb.id === state.moveTargetNotebookId) opt.selected = true;
+          targetSelect.appendChild(opt);
         }
-      });
+        if (!state.moveTargetNotebookId && targetNotebooks[0]) {
+          state.moveTargetNotebookId = targetNotebooks[0].id;
+        }
+        targetSelect.addEventListener('change', () => {
+          state.moveTargetNotebookId = targetSelect.value;
+        });
+
+        const moveBtn = document.createElement('button');
+        moveBtn.type = 'button';
+        moveBtn.className = 'btn btn-primary btn-sm';
+        moveBtn.setAttribute('data-testid', 'batch-move-submit');
+        moveBtn.disabled = targetNotebooks.length === 0;
+        moveBtn.textContent = 'Mover selecionados';
+        moveBtn.addEventListener('click', async () => {
+          const targetId = targetSelect.value || state.moveTargetNotebookId;
+          if (!targetId || state.selectedDocIds.length === 0) return;
+          try {
+            await api.moveDocuments(state.activeWorkspaceId, state.selectedDocIds, targetId);
+            state.selectedDocIds = [];
+            await selectNotebook(notebook.id);
+          } catch (err: unknown) {
+            handleApiError(err);
+          }
+        });
+        controls.append(targetSelect, moveBtn);
+      }
 
       const clearBtn = document.createElement('button');
       clearBtn.type = 'button';
@@ -1370,7 +2044,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
         render();
       });
 
-      controls.append(targetSelect, moveBtn, clearBtn);
+      controls.appendChild(clearBtn);
       batchBar.append(countLabel, controls);
       section.appendChild(batchBar);
     }
@@ -1386,7 +2060,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       const titleRow = document.createElement('div');
       titleRow.className = 'doc-card-select';
 
-      if (canWrite) {
+      {
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.checked = state.selectedDocIds.includes(doc.id);
@@ -1498,6 +2172,67 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     actionRow.style.display = 'flex';
     actionRow.style.gap = '0.5rem';
 
+    const isFavorited = state.favorites.some((f) => f.document_id === doc.id);
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = `btn btn-ghost btn-sm favorite-toggle-btn${isFavorited ? ' favorited' : ''}`;
+    favBtn.setAttribute('data-testid', 'toggle-favorite-btn');
+    favBtn.setAttribute('aria-pressed', isFavorited ? 'true' : 'false');
+    favBtn.title = isFavorited ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos';
+    favBtn.textContent = isFavorited ? '★ Favorito' : '☆ Favoritar';
+    favBtn.addEventListener('click', () => {
+      void toggleFavoriteDocument(doc);
+    });
+    actionRow.appendChild(favBtn);
+
+    const exportBtn = document.createElement('button');
+    exportBtn.type = 'button';
+    exportBtn.className = 'btn btn-secondary btn-sm';
+    exportBtn.setAttribute('data-testid', 'open-export-btn');
+    exportBtn.textContent = 'Exportar';
+    exportBtn.addEventListener('click', () => {
+      const initialScope: ExportScope = state.selectedDocIds.length > 0 ? 'selection' : 'document';
+      state.exportState = createInitialExportModalState(
+        initialScope,
+        state.activeNotebookId,
+        state.selectedDocIds,
+      );
+      state.exportModalOpen = true;
+      render();
+    });
+    actionRow.appendChild(exportBtn);
+
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'btn btn-secondary btn-sm';
+    shareBtn.setAttribute('data-testid', 'open-share-btn');
+    shareBtn.textContent = 'Compartilhar';
+    shareBtn.addEventListener('click', () => {
+      state.shareState = createInitialShareModalState();
+      state.shareState.loading = true;
+      state.shareModalOpen = true;
+      render();
+      if (typeof api.listShareLinks === 'function') {
+        api
+          .listShareLinks(state.activeWorkspaceId, doc.id)
+          .then((links) => {
+            state.shareState.links = links;
+          })
+          .catch((err: unknown) => {
+            state.shareState.error =
+              err instanceof Error ? err.message : 'Não foi possível listar links públicos.';
+          })
+          .finally(() => {
+            state.shareState.loading = false;
+            render();
+          });
+      } else {
+        state.shareState.loading = false;
+        render();
+      }
+    });
+    actionRow.appendChild(shareBtn);
+
     const originalBtn = document.createElement('button');
     originalBtn.type = 'button';
     originalBtn.className = 'btn btn-secondary btn-sm';
@@ -1525,6 +2260,17 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
       delBtn.addEventListener('click', async () => {
         try {
           await api.deleteDocument(state.activeWorkspaceId, doc.id);
+          state.favorites = state.favorites.filter((f) => f.document_id !== doc.id);
+          state.recents = state.recents.filter((r) => r.document_id !== doc.id);
+          if (typeof api.listTrash === 'function') {
+            api
+              .listTrash(state.activeWorkspaceId)
+              .then((res) => {
+                state.trashState.retentionDays = res.retention_days;
+                state.trashState.items = res.items;
+              })
+              .catch(() => undefined);
+          }
           await selectNotebook(notebook.id);
         } catch (err: unknown) {
           handleApiError(err);
@@ -1556,7 +2302,44 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
     const prose = document.createElement('div');
     prose.className = 'doc-prose';
-    prose.innerHTML = renderSafeMarkdown(displayContent);
+    const resolvedTargets = state.backlinks
+      ? new Set(
+          state.backlinks.outgoing
+            .filter((o) => o.resolved)
+            .map((o) => o.raw_target.trim().toLowerCase()),
+        )
+      : undefined;
+    prose.innerHTML = renderMarkdownToSafeHtml(displayContent, {
+      resolvedWikiLinks: resolvedTargets,
+    });
+    prose.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const link = target?.closest<HTMLAnchorElement>('a.wikilink');
+      if (!link) return;
+      e.preventDefault();
+      const rawTarget = link.getAttribute('data-wikilink')?.trim() ?? '';
+      if (!rawTarget) return;
+      const normalized = rawTarget.toLowerCase();
+      const outgoingMatch = state.backlinks?.outgoing.find(
+        (o) =>
+          o.resolved && o.target_document_id && o.raw_target.trim().toLowerCase() === normalized,
+      );
+      if (outgoingMatch?.target_document_id) {
+        void (async () => {
+          const targetDoc = await api
+            .getDocument(state.activeWorkspaceId, outgoingMatch.target_document_id as string)
+            .catch(() => null);
+          if (targetDoc) {
+            await openNoteByReference(targetDoc.id, targetDoc.notebook_id);
+          }
+        })();
+        return;
+      }
+      const localMatch = state.documents.find((d) => d.title.trim().toLowerCase() === normalized);
+      if (localMatch) {
+        void openNoteByReference(localMatch.id, localMatch.notebook_id);
+      }
+    });
     card.appendChild(prose);
 
     return card;
@@ -1564,7 +2347,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
 
   const buildDocumentEditor = (notebook: Notebook, doc: DocumentItem | null): HTMLElement => {
     const card = document.createElement('section');
-    card.className = 'editorial-card';
+    card.className = 'editorial-card editor-card';
 
     const form = document.createElement('form');
 
@@ -1580,7 +2363,7 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     titleInput.type = 'text';
     titleInput.className = 'input';
     titleInput.required = true;
-    titleInput.value = doc?.title ?? '';
+    titleInput.value = doc?.title ?? state.newDocInitialTitle;
     titleGroup.append(titleLabel, titleInput);
 
     const contentGroup = document.createElement('div');
@@ -1588,12 +2371,94 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     const contentLabel = document.createElement('label');
     contentLabel.htmlFor = 'doc-content-input';
     contentLabel.textContent = 'Conteúdo (Markdown / Texto)';
+
     const contentInput = document.createElement('textarea');
     contentInput.id = 'doc-content-input';
-    contentInput.className = 'textarea';
+    contentInput.className = 'textarea editor-textarea';
     contentInput.required = true;
-    contentInput.value = doc?.content ?? '';
-    contentGroup.append(contentLabel, contentInput);
+    contentInput.value = doc?.content ?? state.newDocInitialContent;
+
+    const previewPane = document.createElement('div');
+    previewPane.className = 'doc-prose editor-preview-pane';
+    previewPane.setAttribute('data-testid', 'editor-preview-pane');
+    previewPane.innerHTML = renderMarkdownToSafeHtml(contentInput.value);
+
+    const updatePreview = (): void => {
+      previewPane.innerHTML = renderMarkdownToSafeHtml(contentInput.value);
+    };
+    contentInput.addEventListener('input', updatePreview);
+
+    const uploadNotice = document.createElement('div');
+    uploadNotice.className = 'editor-upload-status';
+    uploadNotice.setAttribute('data-testid', 'editor-upload-status');
+    uploadNotice.style.display = 'none';
+
+    const handleUploadFiles = (files: File[]): void => {
+      if (!doc || typeof api.uploadDocumentAttachment !== 'function') {
+        uploadNotice.style.display = 'block';
+        uploadNotice.textContent = 'Salve o documento primeiro para anexar imagens ou PDFs.';
+        return;
+      }
+      void (async () => {
+        uploadNotice.style.display = 'block';
+        uploadNotice.textContent = `Enviando ${files.length} anexo(s)...`;
+        let uploadedCount = 0;
+        for (const file of files) {
+          try {
+            const att = await api.uploadDocumentAttachment(state.activeWorkspaceId, doc.id, file);
+            insertAttachmentMarkdown(contentInput, att);
+            state.attachments = [att, ...state.attachments.filter((a) => a.id !== att.id)];
+            uploadedCount += 1;
+          } catch (err: unknown) {
+            const msg = err instanceof ApiError ? err.message : 'Falha ao enviar anexo.';
+            uploadNotice.textContent = `Erro no upload de ${file.name}: ${msg}`;
+            return;
+          }
+        }
+        uploadNotice.textContent = `${uploadedCount} anexo(s) enviado(s) e inserido(s) no editor.`;
+      })();
+    };
+
+    const workspaceGrid = document.createElement('div');
+    workspaceGrid.className = `editor-workspace editor-mode-${state.editorMode}`;
+    workspaceGrid.setAttribute('data-testid', 'editor-workspace');
+
+    const applyModeLayout = (mode: EditorViewMode): void => {
+      state.editorMode = mode;
+      workspaceGrid.className = `editor-workspace editor-mode-${mode}`;
+      contentInput.style.display = mode === 'read' ? 'none' : '';
+      previewPane.style.display = mode === 'edit' ? 'none' : '';
+      updatePreview();
+    };
+
+    const toolbar = buildEditorToolbar({
+      textarea: contentInput,
+      mode: state.editorMode,
+      canUploadAttachment: Boolean(doc),
+      onModeChange: (mode) => {
+        applyModeLayout(mode);
+        const modeButtons = toolbar.querySelectorAll<HTMLButtonElement>(
+          '[data-testid^="editor-mode-"]',
+        );
+        for (const btn of modeButtons) {
+          const isCurrent = btn.getAttribute('data-testid') === `editor-mode-${mode}`;
+          btn.className = `btn btn-sm ${isCurrent ? 'btn-primary' : 'btn-ghost'}`;
+        }
+      },
+      onUploadFiles: handleUploadFiles,
+      onSaveAsTemplate: () => {
+        state.templateDraftName = titleInput.value.trim();
+        state.templateDraftContent = contentInput.value;
+        state.templatesModalMode = 'save';
+        render();
+      },
+    });
+
+    attachDropAndPasteHandlers(workspaceGrid, contentInput, handleUploadFiles);
+    workspaceGrid.append(contentInput, previewPane);
+    applyModeLayout(state.editorMode);
+
+    contentGroup.append(contentLabel, toolbar, uploadNotice, workspaceGrid);
 
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
@@ -1605,6 +2470,8 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     cancelBtn.addEventListener('click', () => {
       state.isCreatingDoc = false;
       state.isEditing = false;
+      state.newDocInitialTitle = '';
+      state.newDocInitialContent = '';
       render();
     });
 
@@ -1638,6 +2505,8 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
             content: contentInput.value,
           });
           state.isCreatingDoc = false;
+          state.newDocInitialTitle = '';
+          state.newDocInitialContent = '';
           state.documents = await api.listDocuments(state.activeWorkspaceId, notebook.id);
           await selectDocument(created.id);
         }
@@ -1865,6 +2734,140 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
     }
 
     inspector.appendChild(relSection);
+
+    inspector.appendChild(
+      buildBacklinksPanel({
+        data: state.backlinks,
+        onOpenDocument: (docId, nbId) => {
+          void openNoteByReference(docId, nbId);
+        },
+      }),
+    );
+
+    if (doc.source_url) {
+      const recSection = document.createElement('section');
+      recSection.className = 'inspector-section';
+      recSection.setAttribute('data-testid', 'inspector-recapture-section');
+
+      const recHeading = document.createElement('h3');
+      recHeading.textContent = 'Recaptura Agendada';
+      recSection.appendChild(recHeading);
+
+      const urlNote = document.createElement('div');
+      urlNote.style.fontSize = '0.76rem';
+      urlNote.style.color = 'var(--text-secondary)';
+      urlNote.style.wordBreak = 'break-all';
+      urlNote.style.marginBottom = '0.4rem';
+      urlNote.textContent = doc.source_url;
+      recSection.appendChild(urlNote);
+
+      const recSelect = document.createElement('select');
+      recSelect.className = 'input';
+      recSelect.setAttribute('data-testid', 'recapture-interval-select');
+      recSelect.disabled = !canEditResource(doc.effective_access);
+      const currentVal = state.recaptureSchedule?.is_active
+        ? state.recaptureSchedule.interval_unit
+        : 'off';
+      for (const opt of [
+        { value: 'off', label: 'Desativada' },
+        { value: 'daily', label: 'Diária' },
+        { value: 'weekly', label: 'Semanal' },
+        { value: 'monthly', label: 'Mensal' },
+      ]) {
+        const optionEl = document.createElement('option');
+        optionEl.value = opt.value;
+        optionEl.textContent = opt.label;
+        optionEl.selected = opt.value === currentVal;
+        recSelect.appendChild(optionEl);
+      }
+
+      recSelect.addEventListener('change', () => {
+        const nextVal = recSelect.value;
+        void (async () => {
+          try {
+            if (nextVal === 'off') {
+              if (state.recaptureSchedule) {
+                await api.deleteDocumentRecaptureSchedule(state.activeWorkspaceId, doc.id);
+              }
+              state.recaptureSchedule = null;
+            } else {
+              state.recaptureSchedule = await api.upsertDocumentRecaptureSchedule(
+                state.activeWorkspaceId,
+                doc.id,
+                { interval_unit: nextVal as RecaptureInterval, is_active: true },
+              );
+            }
+            render();
+          } catch (err: unknown) {
+            handleApiError(err);
+          }
+        })();
+      });
+      recSection.appendChild(recSelect);
+
+      if (state.recaptureSchedule) {
+        const meta = document.createElement('p');
+        meta.style.fontSize = '0.75rem';
+        meta.style.color = 'var(--text-secondary)';
+        meta.style.margin = '0.35rem 0 0';
+        meta.textContent = `Status: ${state.recaptureSchedule.last_status} • Próxima: ${formatShortDate(state.recaptureSchedule.next_run_at)}`;
+        recSection.appendChild(meta);
+      }
+
+      inspector.appendChild(recSection);
+    }
+
+    const attSection = document.createElement('section');
+    attSection.className = 'inspector-section';
+    attSection.setAttribute('data-testid', 'inspector-attachments-section');
+    const attHeading = document.createElement('h3');
+    attHeading.textContent = `Anexos (${state.attachments.length})`;
+    attSection.appendChild(attHeading);
+
+    if (state.attachments.length === 0) {
+      const noAtt = document.createElement('p');
+      noAtt.style.fontSize = '0.8rem';
+      noAtt.style.color = 'var(--text-secondary)';
+      noAtt.style.margin = '0';
+      noAtt.textContent = 'Nenhum anexo enviado. Arraste imagens ou PDFs no editor.';
+      attSection.appendChild(noAtt);
+    } else {
+      for (const att of state.attachments) {
+        const row = document.createElement('div');
+        row.className = 'relation-row attachment-row';
+        row.setAttribute('data-testid', `attachment-item-${att.id}`);
+
+        const link = document.createElement('a');
+        link.href = att.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'attachment-link';
+        link.textContent = `${att.is_image ? 'IMG' : 'PDF'} • ${att.filename}`;
+        row.appendChild(link);
+
+        if (canWriteDoc && typeof api.deleteDocumentAttachment === 'function') {
+          const delAttBtn = document.createElement('button');
+          delAttBtn.type = 'button';
+          delAttBtn.className = 'btn btn-ghost btn-sm';
+          delAttBtn.title = 'Remover anexo';
+          delAttBtn.setAttribute('data-testid', `delete-attachment-${att.id}`);
+          delAttBtn.textContent = '×';
+          delAttBtn.addEventListener('click', async () => {
+            try {
+              await api.deleteDocumentAttachment(state.activeWorkspaceId, doc.id, att.id);
+              state.attachments = state.attachments.filter((a) => a.id !== att.id);
+              render();
+            } catch (err: unknown) {
+              handleApiError(err);
+            }
+          });
+          row.appendChild(delAttBtn);
+        }
+        attSection.appendChild(row);
+      }
+    }
+
+    inspector.appendChild(attSection);
     return inspector;
   };
 
@@ -2080,141 +3083,48 @@ export function renderBackofficeView(options: BackofficeViewOptions): void {
   };
 
   const buildDiffModal = (): HTMLElement => {
-    const backdrop = document.createElement('div');
-    backdrop.className = 'modal-backdrop';
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) {
+    const canRestore = Boolean(
+      state.activeDocument && canEditResource(state.activeDocument.effective_access),
+    );
+    return buildDiffViewModal({
+      versions: state.versions,
+      fromVersion: state.diffFromVersion,
+      toVersion: state.diffToVersion,
+      diffResult: state.diffResult,
+      mode: state.diffMode,
+      canRestore,
+      onChangeMode: (mode) => {
+        state.diffMode = mode;
+        render();
+      },
+      onCompare: (fromVer, toVer) => {
+        if (!state.activeDocument) return;
+        state.diffFromVersion = fromVer;
+        state.diffToVersion = toVer;
+        void (async () => {
+          try {
+            state.diffResult = await api.diffDocumentVersions(
+              state.activeWorkspaceId,
+              state.activeDocument?.id ?? '',
+              fromVer,
+              toVer,
+            );
+            render();
+          } catch (err: unknown) {
+            handleApiError(err);
+          }
+        })();
+      },
+      onRestore: canRestore
+        ? (ver) => {
+            void executeRestoreVersion(ver);
+          }
+        : undefined,
+      onClose: () => {
         state.diffModalOpen = false;
         render();
-      }
+      },
     });
-
-    const card = document.createElement('div');
-    card.className = 'modal-card';
-    card.style.maxWidth = '760px';
-    card.setAttribute('data-testid', 'diff-modal');
-
-    const headerRow = document.createElement('div');
-    headerRow.style.display = 'flex';
-    headerRow.style.justifyContent = 'space-between';
-    headerRow.style.alignItems = 'center';
-    const h3 = document.createElement('h3');
-    h3.style.margin = '0';
-    h3.textContent = 'Comparador de Versões (Diff)';
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'btn btn-ghost btn-sm';
-    closeBtn.textContent = 'Fechar';
-    closeBtn.addEventListener('click', () => {
-      state.diffModalOpen = false;
-      render();
-    });
-    headerRow.append(h3, closeBtn);
-    card.appendChild(headerRow);
-
-    const controls = document.createElement('div');
-    controls.style.display = 'flex';
-    controls.style.flexWrap = 'wrap';
-    controls.style.alignItems = 'center';
-    controls.style.gap = '0.5rem';
-
-    const fromSelect = document.createElement('select');
-    fromSelect.className = 'select';
-    fromSelect.style.width = 'auto';
-    const toSelect = document.createElement('select');
-    toSelect.className = 'select';
-    toSelect.style.width = 'auto';
-
-    const sortedVers = [...state.versions].sort((a, b) => a.version_number - b.version_number);
-    for (const ver of sortedVers) {
-      const optFrom = document.createElement('option');
-      optFrom.value = String(ver.version_number);
-      optFrom.textContent = `Base v${ver.version_number}`;
-      optFrom.selected = ver.version_number === state.diffFromVersion;
-      fromSelect.appendChild(optFrom);
-
-      const optTo = document.createElement('option');
-      optTo.value = String(ver.version_number);
-      optTo.textContent = `Alvo v${ver.version_number}`;
-      optTo.selected = ver.version_number === state.diffToVersion;
-      toSelect.appendChild(optTo);
-    }
-
-    const compareBtn = document.createElement('button');
-    compareBtn.type = 'button';
-    compareBtn.className = 'btn btn-secondary btn-sm';
-    compareBtn.textContent = 'Comparar';
-    compareBtn.addEventListener('click', async () => {
-      if (!state.activeDocument) return;
-      state.diffFromVersion = Number(fromSelect.value);
-      state.diffToVersion = Number(toSelect.value);
-      try {
-        state.diffResult = await api.diffDocumentVersions(
-          state.activeWorkspaceId,
-          state.activeDocument.id,
-          state.diffFromVersion,
-          state.diffToVersion,
-        );
-        render();
-      } catch (err: unknown) {
-        handleApiError(err);
-      }
-    });
-
-    controls.append(fromSelect, toSelect, compareBtn);
-
-    if (state.activeDocument && canEditResource(state.activeDocument.effective_access)) {
-      const restoreBtn = document.createElement('button');
-      restoreBtn.type = 'button';
-      restoreBtn.className = 'btn btn-primary btn-sm';
-      restoreBtn.setAttribute('data-testid', 'diff-restore-btn');
-      restoreBtn.textContent = `Restaurar v${state.diffFromVersion}`;
-      restoreBtn.addEventListener('click', () => {
-        void executeRestoreVersion(Number(fromSelect.value));
-      });
-      controls.appendChild(restoreBtn);
-    }
-
-    card.appendChild(controls);
-
-    if (state.diffResult) {
-      const summary = document.createElement('div');
-      summary.style.display = 'flex';
-      summary.style.gap = '0.5rem';
-      summary.style.fontSize = '0.8rem';
-      const addB = document.createElement('span');
-      addB.className = 'badge badge-status-concluido';
-      addB.textContent = `+${state.diffResult.summary.added} adicionadas`;
-      const remB = document.createElement('span');
-      remB.className = 'badge badge-status-erro';
-      remB.textContent = `-${state.diffResult.summary.removed} removidas`;
-      const uncB = document.createElement('span');
-      uncB.className = 'badge badge-neutral';
-      uncB.textContent = `${state.diffResult.summary.unchanged} inalteradas`;
-      summary.append(addB, remB, uncB);
-      card.appendChild(summary);
-
-      const viewer = document.createElement('div');
-      viewer.className = 'diff-viewer';
-      viewer.style.maxHeight = '340px';
-      viewer.style.overflowY = 'auto';
-
-      for (const line of state.diffResult.lines) {
-        const row = document.createElement('div');
-        row.className = `diff-line diff-line-${line.type}`;
-        const prefix = line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' ';
-        const preSpan = document.createElement('span');
-        preSpan.textContent = prefix;
-        const textSpan = document.createElement('span');
-        textSpan.textContent = line.content;
-        row.append(preSpan, textSpan);
-        viewer.appendChild(row);
-      }
-      card.appendChild(viewer);
-    }
-
-    backdrop.appendChild(card);
-    return backdrop;
   };
 
   const buildSearchModal = (): HTMLElement => {

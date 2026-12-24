@@ -2,6 +2,7 @@ import { type ThemeMode, toggleTheme } from '@/application/theme';
 import type { AuthProviders } from '@/domain/models';
 import { sanitizeReturnTo } from '@/domain/security';
 import { type ApiClient, ApiError } from '@/infrastructure/api-client';
+import { getCachedPublicConfig, resolveBrandLogoUrl } from '@/infrastructure/public-config';
 
 export interface LoginViewOptions {
   container: HTMLElement;
@@ -14,10 +15,16 @@ type AuthTab = 'lldap' | 'local';
 
 export function renderLoginView(options: LoginViewOptions): void {
   const { container, api, onAuthenticated } = options;
+  const publicConfig = getCachedPublicConfig();
   let isRegisterMode = false;
   let currentTheme: ThemeMode = options.initialTheme;
-  let providers: AuthProviders = { google: true, lldap: true, local: true };
-  let activeTab: AuthTab = 'lldap';
+  let providers: AuthProviders & { local_registration?: boolean } = {
+    google: publicConfig.auth.google_enabled,
+    lldap: publicConfig.auth.lldap_enabled,
+    local: publicConfig.auth.local_enabled,
+    local_registration: publicConfig.auth.local_registration_enabled,
+  };
+  let activeTab: AuthTab = providers.lldap ? 'lldap' : 'local';
 
   const params = new URLSearchParams(window.location.search);
   const returnTo = sanitizeReturnTo(params.get('return_to'));
@@ -38,8 +45,7 @@ export function renderLoginView(options: LoginViewOptions): void {
     themeBtn.addEventListener('click', () => {
       currentTheme = toggleTheme();
       themeBtn.textContent = currentTheme === 'dark' ? 'Tema Claro' : 'Tema Escuro';
-      logo.src =
-        currentTheme === 'dark' ? '/images/osknow-logo-dark.svg' : '/images/osknow-logo-light.svg';
+      logo.src = resolveBrandLogoUrl(publicConfig, currentTheme);
     });
     themeBar.appendChild(themeBtn);
     shell.appendChild(themeBar);
@@ -50,14 +56,13 @@ export function renderLoginView(options: LoginViewOptions): void {
     const brand = document.createElement('div');
     brand.className = 'login-brand';
     const logo = document.createElement('img');
-    logo.src =
-      currentTheme === 'dark' ? '/images/osknow-logo-dark.svg' : '/images/osknow-logo-light.svg';
-    logo.alt = 'OSKnow';
+    logo.src = resolveBrandLogoUrl(publicConfig, currentTheme);
+    logo.alt = publicConfig.app_name || 'OSKnow';
     const subtitle = document.createElement('p');
     subtitle.className = 'login-subtitle';
     subtitle.textContent = isRegisterMode
       ? 'Crie sua conta para organizar seu conhecimento'
-      : 'Entre no seu fichário digital de conhecimento';
+      : publicConfig.app_tagline || 'Entre no seu fichário digital de conhecimento';
     brand.append(logo, subtitle);
     card.appendChild(brand);
 
@@ -103,7 +108,7 @@ export function renderLoginView(options: LoginViewOptions): void {
       lldapTab.setAttribute('role', 'tab');
       lldapTab.setAttribute('aria-selected', String(activeTab === 'lldap'));
       lldapTab.setAttribute('data-testid', 'login-tab-lldap');
-      lldapTab.textContent = 'Conta Corporativa';
+      lldapTab.textContent = publicConfig.corporate_auth_label || 'Conta Corporativa';
       lldapTab.addEventListener('click', () => {
         if (activeTab !== 'lldap') {
           activeTab = 'lldap';
@@ -282,7 +287,10 @@ export function renderLoginView(options: LoginViewOptions): void {
       card.appendChild(form);
     }
 
-    if (providers.local) {
+    const canRegister =
+      providers.local &&
+      (providers.local_registration ?? publicConfig.auth.local_registration_enabled);
+    if (canRegister) {
       const switchBox = document.createElement('div');
       switchBox.className = 'login-switch';
       const switchText = document.createElement('span');
@@ -306,8 +314,17 @@ export function renderLoginView(options: LoginViewOptions): void {
     const versionEl = document.createElement('span');
     versionEl.className = 'login-version mono';
     versionEl.setAttribute('data-testid', 'login-version');
-    versionEl.textContent = `OSKnow v${__APP_VERSION__}`;
+    versionEl.textContent = `${publicConfig.app_name || 'OSKnow'} v${__APP_VERSION__}`;
     footer.appendChild(versionEl);
+    if (publicConfig.support_url) {
+      const supportLink = document.createElement('a');
+      supportLink.href = publicConfig.support_url;
+      supportLink.target = '_blank';
+      supportLink.rel = 'noopener noreferrer';
+      supportLink.style.marginLeft = '0.75rem';
+      supportLink.textContent = 'Suporte';
+      footer.appendChild(supportLink);
+    }
 
     shell.append(card, footer);
     container.appendChild(shell);

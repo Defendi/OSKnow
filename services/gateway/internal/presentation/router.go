@@ -82,6 +82,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 
 	authProxy := newReverseProxy(authTarget, false, logger)
 	authProtectedProxy := newReverseProxy(authTarget, true, logger)
+	corePublicProxy := newReverseProxy(coreTarget, false, logger)
 	coreProxy := newReverseProxy(coreTarget, true, logger)
 	var searchProxy http.Handler
 	if strings.TrimSpace(cfg.SearchServiceURL) != "" {
@@ -140,6 +141,23 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) {
 			apiKeyValidator = v
 		}
 	}
+
+	// Rota pública de configuração White-Label (GET /api/v1/config/public) sem exigir autenticação.
+	mux.HandleFunc("/api/v1/config/public", NewPublicConfigHandler(nil))
+
+	// Rotas públicas de compartilhamento somente-leitura (/api/v1/public/share/*) sem exigir sessão.
+	var publicShareHandler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeJSONError(w, http.StatusMethodNotAllowed, "método não permitido")
+			return
+		}
+		corePublicProxy.ServeHTTP(w, r)
+	})
+	if cfg.RateLimiter != nil {
+		publicShareHandler = publicShareRateLimitMiddleware(cfg.RateLimiter, publicShareHandler)
+	}
+	mux.Handle("/api/v1/public/share/", publicShareHandler)
 
 	// Rotas protegidas da API (/api/*) com validação fail-closed (sessão humana ou API Key em rotas de workspace).
 	apiUpstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,6 +224,9 @@ func backofficeOrFallbackHandler(validator domain.SessionValidator, logger *slog
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isPublicBackofficePath(r.URL.Path) && publicProxy != nil {
+			if isPublicSharePagePath(r.URL.Path) {
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			}
 			publicProxy.ServeHTTP(w, r)
 			return
 		}
@@ -315,8 +336,15 @@ func isWorkspaceCredentialPath(path string) bool {
 	return parts[1] == "api-keys" || parts[1] == "mcp-tokens"
 }
 
+func isPublicSharePagePath(path string) bool {
+	return path == "/share" || strings.HasPrefix(path, "/share/")
+}
+
 func isPublicBackofficePath(path string) bool {
 	if path == "/login" || path == "/login/" {
+		return true
+	}
+	if isPublicSharePagePath(path) {
 		return true
 	}
 	if strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/images/") {
@@ -599,9 +627,21 @@ func isWorkspaceIngestPath(path string) bool {
 	return parts[1] == "imports" || parts[1] == "clipper"
 }
 
+func isWorkspaceExportPath(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	const prefix = "/api/v1/workspaces/"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(trimmed, prefix)
+	parts := strings.Split(rest, "/")
+	return len(parts) == 2 && parts[0] != "" && (parts[1] == "exports" || parts[1] == "export")
+}
+
 func authorizeAPIKeyRequest(method, path string, val *domain.APIKeyValidation) string {
 	isSearch := method == http.MethodPost && isWorkspaceSearchPath(path)
-	isReadMethod := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions || isSearch
+	isExport := method == http.MethodPost && isWorkspaceExportPath(path)
+	isReadMethod := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions || isSearch || isExport
 
 	if isReadMethod {
 		if !hasScope(val.Scopes, "read") {
@@ -715,6 +755,32 @@ func parseServiceURL(name, raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("gateway: %s inválida (%q)", name, raw)
 	}
 	return u, nil
+}
+
+func publicShareRateLimitMiddleware(limiter domain.RateLimiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clientKey := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+		if idx := strings.Index(clientKey, ","); idx > 0 {
+			clientKey = strings.TrimSpace(clientKey[:idx])
+		}
+		if clientKey == "" {
+			clientKey = strings.TrimSpace(r.RemoteAddr)
+		}
+		decision := limiter.Check("public-share", "ip:"+clientKey)
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(decision.Limit))
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(decision.Remaining))
+		if !decision.Allowed {
+			retryAfter := decision.RetryAfterSeconds
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			writeJSONError(w, http.StatusTooManyRequests, "limite de requisições excedido; tente novamente em instantes")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func authLoginRateLimitMiddleware(limiter domain.RateLimiter, next http.Handler) http.Handler {

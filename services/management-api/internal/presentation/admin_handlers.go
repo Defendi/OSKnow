@@ -365,6 +365,85 @@ func (h *AdminHandler) GetUsabilityAnalytics(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, res)
 }
 
+// ListWebhooks processa GET /api/v1/admin/webhooks.
+func (h *AdminHandler) ListWebhooks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var active *bool
+	if raw := strings.TrimSpace(strings.ToLower(q.Get("active"))); raw != "" {
+		if raw == "true" || raw == "1" {
+			v := true
+			active = &v
+		} else if raw == "false" || raw == "0" {
+			v := false
+			active = &v
+		} else {
+			writeJSONError(w, http.StatusBadRequest, "parâmetro active inválido")
+			return
+		}
+	}
+	items, err := h.service.ListWebhooks(r.Context(), domain.ListAdminWebhooksFilter{
+		WorkspaceID: q.Get("workspace_id"),
+		Active:      active,
+	})
+	if err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhooks": items})
+}
+
+// UpdateWebhook processa PATCH /api/v1/admin/webhooks/{webhookID}.
+func (h *AdminHandler) UpdateWebhook(w http.ResponseWriter, r *http.Request) {
+	var req domain.UpdateAdminWebhookInput
+	if err := decodeAdminJSON(w, r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "payload JSON inválido")
+		return
+	}
+	webhookID := r.PathValue("webhookID")
+	actorID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+	corrID := strings.TrimSpace(r.Header.Get("X-Correlation-ID"))
+
+	updated, err := h.service.UpdateWebhook(r.Context(), actorID, corrID, webhookID, req)
+	if err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhook": updated})
+}
+
+// DeleteWebhook processa DELETE /api/v1/admin/webhooks/{webhookID}.
+func (h *AdminHandler) DeleteWebhook(w http.ResponseWriter, r *http.Request) {
+	webhookID := r.PathValue("webhookID")
+	actorID := strings.TrimSpace(r.Header.Get("X-User-ID"))
+	corrID := strings.TrimSpace(r.Header.Get("X-Correlation-ID"))
+
+	if err := h.service.DeleteWebhook(r.Context(), actorID, corrID, webhookID); err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ListWebhookDeliveries processa GET /api/v1/admin/webhooks/{webhookID}/deliveries.
+func (h *AdminHandler) ListWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
+	webhookID := r.PathValue("webhookID")
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "parâmetro limit inválido")
+			return
+		}
+		limit = v
+	}
+	deliveries, err := h.service.ListWebhookDeliveries(r.Context(), webhookID, limit)
+	if err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deliveries": deliveries})
+}
+
 func decodeAdminJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminJSONBytes)
 	defer func() { _ = r.Body.Close() }()

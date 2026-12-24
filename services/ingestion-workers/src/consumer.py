@@ -15,6 +15,7 @@ from pika.spec import Basic, BasicProperties
 
 from src.config import Settings
 from src.indexing.worker import IndexingWorker
+from src.webhooks_worker import WebhooksWorker
 from src.worker import IngestionWorker
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,26 @@ def declare_ingestion_topology(channel: BlockingChannel, settings: Settings) -> 
         },
     )
 
+    channel.exchange_declare(
+        exchange="osknow.webhooks.dlx",
+        exchange_type="direct",
+        durable=True,
+    )
+    channel.queue_declare(queue="osknow.webhooks.dlq", durable=True)
+    channel.queue_bind(
+        queue="osknow.webhooks.dlq",
+        exchange="osknow.webhooks.dlx",
+        routing_key=settings.webhook_queue_name,
+    )
+    channel.queue_declare(
+        queue=settings.webhook_queue_name,
+        durable=True,
+        arguments={
+            "x-dead-letter-exchange": "osknow.webhooks.dlx",
+            "x-dead-letter-routing-key": settings.webhook_queue_name,
+        },
+    )
+
 
 def check_rabbitmq_connection(rabbitmq_url: str) -> bool:
     """Verifica conectividade ativa com o broker RabbitMQ."""
@@ -80,7 +101,7 @@ class RabbitMQConsumer:
     def __init__(
         self,
         settings: Settings,
-        worker: IngestionWorker | IndexingWorker,
+        worker: IngestionWorker | IndexingWorker | WebhooksWorker,
         queue_name: str | None = None,
     ) -> None:
         self._settings = settings

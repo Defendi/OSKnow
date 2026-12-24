@@ -19,13 +19,17 @@ const (
 	defaultDLQName         = "osknow.ingestion.dlq"
 	defaultIndexingQueue   = "osknow.indexing.jobs"
 	defaultIndexingDLQName = "osknow.indexing.dlq"
+	defaultWebhooksDLXName = "osknow.webhooks.dlx"
+	defaultWebhooksDLQName = "osknow.webhooks.dlq"
+	defaultWebhooksQueue   = "osknow.webhooks.dispatch"
 )
 
-// RabbitMQPublisher publica jobs de ingestão e indexação com durabilidade e DLQ configurada.
+// RabbitMQPublisher publica jobs de ingestão, indexação e eventos de webhooks com durabilidade e DLQ configurada.
 type RabbitMQPublisher struct {
 	url               string
 	queueName         string
 	indexingQueueName string
+	webhooksQueueName string
 	dlxName           string
 	dlqName           string
 
@@ -49,6 +53,7 @@ func NewRabbitMQPublisher(amqpURL, queueName string) (*RabbitMQPublisher, error)
 		url:               trimmedURL,
 		queueName:         qName,
 		indexingQueueName: defaultIndexingQueue,
+		webhooksQueueName: defaultWebhooksQueue,
 		dlxName:           defaultDLXName,
 		dlqName:           defaultDLQName,
 	}
@@ -133,6 +138,31 @@ func (p *RabbitMQPublisher) ensureConnected() error {
 		return fmt.Errorf("falha ao declarar fila de indexação: %w", err)
 	}
 
+	if err := ch.ExchangeDeclare(defaultWebhooksDLXName, "direct", true, false, false, false, nil); err != nil {
+		_ = ch.Close()
+		_ = conn.Close()
+		return fmt.Errorf("falha ao declarar DLX de webhooks: %w", err)
+	}
+	if _, err := ch.QueueDeclare(defaultWebhooksDLQName, true, false, false, false, nil); err != nil {
+		_ = ch.Close()
+		_ = conn.Close()
+		return fmt.Errorf("falha ao declarar DLQ de webhooks: %w", err)
+	}
+	if err := ch.QueueBind(defaultWebhooksDLQName, p.webhooksQueueName, defaultWebhooksDLXName, false, nil); err != nil {
+		_ = ch.Close()
+		_ = conn.Close()
+		return fmt.Errorf("falha ao vincular DLQ de webhooks: %w", err)
+	}
+	whArgs := amqp.Table{
+		"x-dead-letter-exchange":    defaultWebhooksDLXName,
+		"x-dead-letter-routing-key": p.webhooksQueueName,
+	}
+	if _, err := ch.QueueDeclare(p.webhooksQueueName, true, false, false, false, whArgs); err != nil {
+		_ = ch.Close()
+		_ = conn.Close()
+		return fmt.Errorf("falha ao declarar fila de webhooks: %w", err)
+	}
+
 	p.conn = conn
 	p.ch = ch
 	return nil
@@ -199,6 +229,30 @@ func (p *RabbitMQPublisher) PublishIndexingJob(ctx context.Context, msg domain.I
 		DeliveryMode:  amqp.Persistent,
 		ContentType:   "application/json",
 		MessageId:     fmt.Sprintf("%s-v%d", msg.DocumentID, msg.VersionNumber),
+		CorrelationId: msg.CorrelationID,
+		Timestamp:     time.Now().UTC(),
+		Body:          body,
+	})
+}
+
+// PublishWebhookEvent publica um evento JSON persistente na fila osknow.webhooks.dispatch.
+func (p *RabbitMQPublisher) PublishWebhookEvent(ctx context.Context, msg domain.WebhookEventMessage) error {
+	body, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("falha ao serializar evento de webhook: %w", err)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnected(); err != nil {
+		return err
+	}
+
+	return p.ch.PublishWithContext(ctx, "", p.webhooksQueueName, false, false, amqp.Publishing{
+		DeliveryMode:  amqp.Persistent,
+		ContentType:   "application/json",
+		MessageId:     msg.DeliveryID,
 		CorrelationId: msg.CorrelationID,
 		Timestamp:     time.Now().UTC(),
 		Body:          body,

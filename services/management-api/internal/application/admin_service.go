@@ -561,3 +561,49 @@ func isUUID(s string) bool {
 	}
 	return true
 }
+
+// ListWebhooks lista webhooks de todos os workspaces sem expor segredos.
+func (s *AdminService) ListWebhooks(ctx context.Context, filter domain.ListAdminWebhooksFilter) ([]domain.AdminWebhook, error) {
+	if wsID := strings.TrimSpace(filter.WorkspaceID); wsID != "" && !isUUID(wsID) {
+		return nil, fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+	}
+	return s.repo.ListWebhooks(ctx, filter)
+}
+
+// UpdateWebhook atualiza nome ou estado ativo de um webhook globalmente.
+func (s *AdminService) UpdateWebhook(ctx context.Context, actorUserID, correlationID, webhookID string, input domain.UpdateAdminWebhookInput) (*domain.AdminWebhook, error) {
+	if !isUUID(webhookID) {
+		return nil, fmt.Errorf("%w: webhook_id inválido", domain.ErrValidation)
+	}
+	if input.Name != nil && (strings.TrimSpace(*input.Name) == "" || len([]rune(strings.TrimSpace(*input.Name))) > 120) {
+		return nil, fmt.Errorf("%w: nome do webhook inválido", domain.ErrValidation)
+	}
+	updated, err := s.repo.UpdateWebhook(ctx, webhookID, input)
+	if err != nil {
+		return nil, err
+	}
+	s.publishAudit(actorUserID, correlationID, updated.WorkspaceID, "webhook", webhookID, "admin.webhook.update", map[string]any{
+		"is_active": updated.IsActive,
+	})
+	return updated, nil
+}
+
+// DeleteWebhook remove um webhook globalmente registrando auditoria.
+func (s *AdminService) DeleteWebhook(ctx context.Context, actorUserID, correlationID, webhookID string) error {
+	if !isUUID(webhookID) {
+		return fmt.Errorf("%w: webhook_id inválido", domain.ErrValidation)
+	}
+	if err := s.repo.DeleteWebhook(ctx, webhookID); err != nil {
+		return err
+	}
+	s.publishAudit(actorUserID, correlationID, "platform", "webhook", webhookID, "admin.webhook.delete", nil)
+	return nil
+}
+
+// ListWebhookDeliveries retorna o histórico de entregas de um webhook globalmente.
+func (s *AdminService) ListWebhookDeliveries(ctx context.Context, webhookID string, limit int) ([]domain.AdminWebhookDelivery, error) {
+	if !isUUID(webhookID) {
+		return nil, fmt.Errorf("%w: webhook_id inválido", domain.ErrValidation)
+	}
+	return s.repo.ListWebhookDeliveries(ctx, webhookID, limit)
+}

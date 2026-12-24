@@ -190,6 +190,26 @@ func (r *stubAdminRepo) GetUsabilityAnalytics(_ context.Context, filter domain.U
 	}, nil
 }
 
+func (r *stubAdminRepo) ListWebhooks(_ context.Context, _ domain.ListAdminWebhooksFilter) ([]domain.AdminWebhook, error) {
+	return []domain.AdminWebhook{}, nil
+}
+
+func (r *stubAdminRepo) UpdateWebhook(_ context.Context, id string, input domain.UpdateAdminWebhookInput) (*domain.AdminWebhook, error) {
+	active := true
+	if input.IsActive != nil {
+		active = *input.IsActive
+	}
+	return &domain.AdminWebhook{ID: id, WorkspaceID: testWSID, Name: "Hook", IsActive: active}, nil
+}
+
+func (r *stubAdminRepo) DeleteWebhook(_ context.Context, _ string) error {
+	return nil
+}
+
+func (r *stubAdminRepo) ListWebhookDeliveries(_ context.Context, _ string, _ int) ([]domain.AdminWebhookDelivery, error) {
+	return []domain.AdminWebhookDelivery{}, nil
+}
+
 func TestAdminService_UpdateUserStatus_BlocksSelfDeactivationAndAudits(t *testing.T) {
 	repo := &stubAdminRepo{}
 	aud := &stubAuditPub{}

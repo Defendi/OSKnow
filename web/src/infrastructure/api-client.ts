@@ -11,6 +11,8 @@ import {
   type AdminUserList,
   AdminUserListSchema,
   AdminUserSchema,
+  type AdminWebhook,
+  AdminWebhookSchema,
   type AdminWorkspace,
   type AdminWorkspaceMember,
   AdminWorkspaceMemberSchema,
@@ -21,18 +23,32 @@ import {
   CollectionSchema,
   type CreateConnectionResult,
   CreateConnectionResultSchema,
+  type CreateShareLinkResult,
+  CreateShareLinkResultSchema,
+  type CreateWebhookResult,
+  CreateWebhookResultSchema,
   type DLQInspectResponse,
   DLQInspectResponseSchema,
   type DLQReprocessResult,
   DLQReprocessResultSchema,
+  type DocumentAttachment,
+  DocumentAttachmentSchema,
+  type DocumentBacklinksResult,
+  DocumentBacklinksResultSchema,
   type DocumentDiff,
   DocumentDiffSchema,
   type DocumentItem,
   type DocumentRelation,
   DocumentRelationSchema,
   DocumentSchema,
+  type DocumentURLSchedule,
+  DocumentURLScheduleSchema,
   type DocumentVersion,
   DocumentVersionSchema,
+  type ExportDocumentsInput,
+  type ExportDownloadResult,
+  type FavoriteDocument,
+  FavoriteDocumentSchema,
   type ImportBatch,
   type ImportBatchDetail,
   ImportBatchDetailSchema,
@@ -46,10 +62,19 @@ import {
   type MCPTokenScopes,
   type MoveDocumentsResult,
   MoveDocumentsResultSchema,
+  type NoteTemplate,
+  NoteTemplateSchema,
   type Notebook,
   NotebookSchema,
   type OpsOverview,
   OpsOverviewSchema,
+  type PublicConfig,
+  PublicConfigSchema,
+  type PublicSharedDocument,
+  PublicSharedDocumentSchema,
+  type RecaptureInterval,
+  type RecentDocument,
+  RecentDocumentSchema,
   type RestoreDocumentResult,
   RestoreDocumentResultSchema,
   type RevokeConnectionResult,
@@ -59,6 +84,10 @@ import {
   SearchResponseSchema,
   type SessionResponse,
   SessionResponseSchema,
+  type ShareLink,
+  ShareLinkSchema,
+  type TrashListResult,
+  TrashListResultSchema,
   type UpdateQuotaResult,
   UpdateQuotaResultSchema,
   type UsabilityAnalytics,
@@ -67,6 +96,10 @@ import {
   UserProfileSchema,
   type UserWorkspaceMembership,
   UserWorkspaceMembershipSchema,
+  type Webhook,
+  type WebhookDelivery,
+  WebhookDeliverySchema,
+  WebhookSchema,
   type Workspace,
   type WorkspaceImpact,
   WorkspaceImpactSchema,
@@ -674,6 +707,86 @@ export class ApiClient {
     );
   }
 
+  public async listTemplates(workspaceId: string): Promise<NoteTemplate[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/templates`,
+      z.object({
+        templates: z
+          .array(NoteTemplateSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.templates;
+  }
+
+  public async createTemplate(
+    workspaceId: string,
+    payload: { name: string; category?: string; description?: string; content: string },
+  ): Promise<NoteTemplate> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/templates`,
+      z.object({ template: NoteTemplateSchema }),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return res.template;
+  }
+
+  public deleteTemplate(workspaceId: string, templateId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/templates/${encodeURIComponent(templateId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async listDocumentAttachments(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<DocumentAttachment[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/attachments`,
+      z.object({
+        attachments: z
+          .array(DocumentAttachmentSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.attachments;
+  }
+
+  public async uploadDocumentAttachment(
+    workspaceId: string,
+    documentId: string,
+    file: File,
+  ): Promise<DocumentAttachment> {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/attachments`,
+      z.object({ attachment: DocumentAttachmentSchema }),
+      {
+        method: 'POST',
+        body: formData,
+      },
+    );
+    return res.attachment;
+  }
+
+  public deleteDocumentAttachment(
+    workspaceId: string,
+    documentId: string,
+    attachmentId: string,
+  ): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
   public async downloadDocumentOriginal(
     workspaceId: string,
     documentId: string,
@@ -1194,6 +1307,396 @@ export class ApiClient {
     if (params?.workspace_id) qs.set('workspace_id', params.workspace_id);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return this.request(`/api/v1/admin/analytics/usability${suffix}`, UsabilityAnalyticsSchema);
+  }
+
+  // --- Produtividade: Favoritos, Recentes, Lixeira e Backlinks (OSK-54) ---
+
+  public async listFavorites(workspaceId: string): Promise<FavoriteDocument[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/favorites`,
+      z.object({
+        favorites: z
+          .array(FavoriteDocumentSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.favorites;
+  }
+
+  public addFavorite(workspaceId: string, documentId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/favorite`,
+      { method: 'PUT' },
+    );
+  }
+
+  public removeFavorite(workspaceId: string, documentId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/favorite`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async listRecents(workspaceId: string, limit = 10): Promise<RecentDocument[]> {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/recents?${qs.toString()}`,
+      z.object({
+        recents: z
+          .array(RecentDocumentSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.recents;
+  }
+
+  public listTrash(workspaceId: string): Promise<TrashListResult> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/trash`,
+      TrashListResultSchema,
+    );
+  }
+
+  public async restoreTrashDocument(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<DocumentItem> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/trash/${encodeURIComponent(documentId)}/restore`,
+      z.object({ document: DocumentSchema }),
+      { method: 'POST' },
+    );
+    return res.document;
+  }
+
+  public purgeTrashDocument(workspaceId: string, documentId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/trash/${encodeURIComponent(documentId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public listBacklinks(workspaceId: string, documentId: string): Promise<DocumentBacklinksResult> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/backlinks`,
+      DocumentBacklinksResultSchema,
+    );
+  }
+
+  // --- Portabilidade e Share Links (OSK-55) ---
+
+  public async exportDocuments(
+    workspaceId: string,
+    payload: ExportDocumentsInput,
+  ): Promise<ExportDownloadResult> {
+    const response = await this.fetcher(
+      `${this.baseUrl}/api/v1/workspaces/${encodeURIComponent(workspaceId)}/exports`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+
+    if (!response.ok) {
+      let message = `Erro na exportação (${response.status})`;
+      try {
+        const errBody = (await response.json()) as { error?: string; message?: string };
+        if (errBody.error || errBody.message) {
+          message = errBody.error ?? errBody.message ?? message;
+        }
+      } catch {
+        // mantém mensagem padrão
+      }
+      throw new ApiError(response.status, message, mapStatusToCode(response.status));
+    }
+
+    const blob = await response.blob();
+    const contentType = response.headers.get('Content-Type') ?? 'application/octet-stream';
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const filenameMatch = /filename="?([^"]+)"?/i.exec(disposition);
+    const defaultExt =
+      payload.format === 'pdf'
+        ? 'pdf'
+        : payload.format === 'markdown' && contentType.includes('text/markdown')
+          ? 'md'
+          : 'zip';
+    const filename = filenameMatch?.[1]?.trim() || `osknow-export.${defaultExt}`;
+
+    return { blob, filename, contentType };
+  }
+
+  public async listShareLinks(workspaceId: string, documentId: string): Promise<ShareLink[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/share-links`,
+      z.object({
+        share_links: z
+          .array(ShareLinkSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.share_links;
+  }
+
+  public createShareLink(
+    workspaceId: string,
+    documentId: string,
+    payload: { label?: string; expires_in_hours?: number; expires_at?: string },
+  ): Promise<CreateShareLinkResult> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/share-links`,
+      CreateShareLinkResultSchema,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  public revokeShareLink(workspaceId: string, documentId: string, linkId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/share-links/${encodeURIComponent(linkId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async getPublicSharedDocument(token: string): Promise<PublicSharedDocument> {
+    const response = await this.fetcher(
+      `${this.baseUrl}/api/v1/public/share/${encodeURIComponent(token)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+    );
+
+    if (!response.ok) {
+      let message = 'Link indisponível, revogado ou expirado.';
+      try {
+        const errBody = (await response.json()) as { error?: string };
+        if (errBody.error) {
+          message = errBody.error;
+        }
+      } catch {
+        // mantém mensagem padrão
+      }
+      throw new ApiError(response.status, message, mapStatusToCode(response.status));
+    }
+
+    const raw: unknown = await response.json();
+    const parsed = z.object({ document: PublicSharedDocumentSchema }).parse(raw);
+    return parsed.document;
+  }
+
+  // --- White-Label, Webhooks e Recaptura Periódica (OSK-56) ---
+
+  public async getPublicConfig(): Promise<PublicConfig> {
+    const response = await this.fetcher(`${this.baseUrl}/api/v1/config/public`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        'Falha ao carregar configuração pública',
+        mapStatusToCode(response.status),
+      );
+    }
+    const raw: unknown = await response.json();
+    return PublicConfigSchema.parse(raw);
+  }
+
+  public async listWebhooks(workspaceId: string): Promise<Webhook[]> {
+    const data = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/webhooks`,
+      z.object({
+        webhooks: z
+          .array(WebhookSchema)
+          .nullable()
+          .optional()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return data.webhooks;
+  }
+
+  public createWebhook(
+    workspaceId: string,
+    payload: {
+      name: string;
+      target_url: string;
+      events: string[];
+      custom_headers?: Record<string, string>;
+      secret?: string;
+    },
+  ): Promise<CreateWebhookResult> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/webhooks`,
+      CreateWebhookResultSchema,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  public updateWebhook(
+    workspaceId: string,
+    webhookId: string,
+    payload: {
+      name?: string;
+      target_url?: string;
+      events?: string[];
+      custom_headers?: Record<string, string>;
+      is_active?: boolean;
+      rotate_secret?: boolean;
+    },
+  ): Promise<{ webhook: Webhook; secret?: string }> {
+    return this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/webhooks/${encodeURIComponent(webhookId)}`,
+      z.object({ webhook: WebhookSchema, secret: z.string().optional() }),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  public deleteWebhook(workspaceId: string, webhookId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/webhooks/${encodeURIComponent(webhookId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async testWebhook(workspaceId: string, webhookId: string): Promise<WebhookDelivery> {
+    const data = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/webhooks/${encodeURIComponent(webhookId)}/test`,
+      z.object({ delivery: WebhookDeliverySchema }),
+      { method: 'POST' },
+    );
+    return data.delivery;
+  }
+
+  public async listWebhookDeliveries(
+    workspaceId: string,
+    webhookId: string,
+    limit = 50,
+  ): Promise<WebhookDelivery[]> {
+    const data = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/webhooks/${encodeURIComponent(webhookId)}/deliveries?limit=${limit}`,
+      z.object({
+        deliveries: z
+          .array(WebhookDeliverySchema)
+          .nullable()
+          .optional()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return data.deliveries;
+  }
+
+  public async getDocumentRecaptureSchedule(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<DocumentURLSchedule | null> {
+    const data = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/recapture-schedule`,
+      z.object({ schedule: DocumentURLScheduleSchema.nullable().optional().default(null) }),
+    );
+    return data.schedule;
+  }
+
+  public async upsertDocumentRecaptureSchedule(
+    workspaceId: string,
+    documentId: string,
+    payload: { interval_unit: RecaptureInterval; is_active: boolean },
+  ): Promise<DocumentURLSchedule> {
+    const data = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/recapture-schedule`,
+      z.object({ schedule: DocumentURLScheduleSchema }),
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data.schedule;
+  }
+
+  public deleteDocumentRecaptureSchedule(workspaceId: string, documentId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/documents/${encodeURIComponent(documentId)}/recapture-schedule`,
+      { method: 'DELETE' },
+    );
+  }
+
+  public async listAdminWebhooks(filters?: {
+    workspace_id?: string;
+    active?: boolean;
+  }): Promise<AdminWebhook[]> {
+    const params = new URLSearchParams();
+    if (filters?.workspace_id) params.set('workspace_id', filters.workspace_id);
+    if (filters?.active !== undefined) params.set('active', String(filters.active));
+    const qs = params.toString();
+    const data = await this.request(
+      `/api/v1/admin/webhooks${qs ? `?${qs}` : ''}`,
+      z.object({
+        webhooks: z
+          .array(AdminWebhookSchema)
+          .nullable()
+          .optional()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return data.webhooks;
+  }
+
+  public async updateAdminWebhook(
+    webhookId: string,
+    payload: { name?: string; is_active?: boolean },
+  ): Promise<AdminWebhook> {
+    const data = await this.request(
+      `/api/v1/admin/webhooks/${encodeURIComponent(webhookId)}`,
+      z.object({ webhook: AdminWebhookSchema }),
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data.webhook;
+  }
+
+  public deleteAdminWebhook(webhookId: string): Promise<void> {
+    return this.requestVoid(`/api/v1/admin/webhooks/${encodeURIComponent(webhookId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  public async listAdminWebhookDeliveries(
+    webhookId: string,
+    limit = 50,
+  ): Promise<WebhookDelivery[]> {
+    const data = await this.request(
+      `/api/v1/admin/webhooks/${encodeURIComponent(webhookId)}/deliveries?limit=${limit}`,
+      z.object({
+        deliveries: z
+          .array(WebhookDeliverySchema)
+          .nullable()
+          .optional()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return data.deliveries;
   }
 }
 

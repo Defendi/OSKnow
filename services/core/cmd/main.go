@@ -100,13 +100,42 @@ func main() {
 		maxImportBytes = parsed
 	}
 
+	maxAttachmentBytes := application.DefaultMaxAttachmentBytes
+	if rawAtt := strings.TrimSpace(os.Getenv("MAX_ATTACHMENT_BYTES")); rawAtt != "" {
+		parsed, parseErr := strconv.ParseInt(rawAtt, 10, 64)
+		if parseErr != nil || parsed <= 0 {
+			logger.Error("invalid MAX_ATTACHMENT_BYTES", "value", rawAtt)
+			os.Exit(1)
+		}
+		maxAttachmentBytes = parsed
+	} else if maxImportBytes > 0 {
+		maxAttachmentBytes = maxImportBytes
+	}
+
 	wsRepo := infrastructure.NewPostgresWorkspaceRepository(pool)
 	kRepo := infrastructure.NewPostgresKnowledgeRepository(pool)
 	docRepo := infrastructure.NewPostgresDocumentRepository(pool)
 	capRepo := infrastructure.NewPostgresCaptureRepository(pool)
 	libRepo := infrastructure.NewPostgresLibraryRepository(pool, docRepo)
 	qRepo := infrastructure.NewPostgresQuotaRepository(pool)
+	tplRepo := infrastructure.NewPostgresTemplateRepository(pool)
+	prodRepo := infrastructure.NewPostgresProductivityRepository(pool)
+	shareRepo := infrastructure.NewPostgresShareRepository(pool)
+	ecoRepo := infrastructure.NewPostgresEcosystemRepository(pool)
+	ssrfValidator := infrastructure.NewSSRFValidatorFromEnv()
+	secretCipher, err := infrastructure.NewSecretCipherFromEnv()
+	if err != nil {
+		logger.Error("failed to initialize webhook secret cipher", "error", err)
+		os.Exit(1)
+	}
 	tokens := infrastructure.NewSecureTokenGenerator()
+
+	trashRetentionDays := application.DefaultTrashRetentionDays
+	if rawTrash := strings.TrimSpace(os.Getenv("TRASH_RETENTION_DAYS")); rawTrash != "" {
+		if parsed, parseErr := strconv.Atoi(rawTrash); parseErr == nil && parsed > 0 {
+			trashRetentionDays = parsed
+		}
+	}
 
 	defaultStorageQuota := application.DefaultStorageLimitBytes
 	if rawQ := strings.TrimSpace(os.Getenv("DEFAULT_STORAGE_LIMIT_BYTES")); rawQ != "" {
@@ -124,9 +153,47 @@ func main() {
 	wsSvc := application.NewWorkspaceService(wsRepo, tokens)
 	kSvc := application.NewKnowledgeService(wsRepo, kRepo)
 	qSvc := application.NewQuotaService(wsRepo, qRepo, defaultStorageQuota, defaultDocsQuota)
-	docSvc := application.NewDocumentService(kSvc, docRepo).WithIndexer(rabbitPub).WithQuotaChecker(qSvc)
+	prodSvc := application.NewProductivityService(wsRepo, kSvc, kRepo, docRepo, prodRepo, trashRetentionDays).
+		WithQuotaChecker(qSvc).
+		WithIndexer(rabbitPub)
+	if del, ok := storageAdapter.(application.StorageDeleter); ok {
+		prodSvc = prodSvc.WithStorageDeleter(del)
+	}
+	docSvc := application.NewDocumentService(kSvc, docRepo).
+		WithIndexer(rabbitPub).
+		WithQuotaChecker(qSvc).
+		WithProductivity(prodSvc).
+		WithWebhookPublisher(rabbitPub)
 	capSvc := application.NewCaptureService(kSvc, capRepo, storageAdapter, rabbitPub, maxImportBytes).WithIndexer(rabbitPub).WithQuotaChecker(qSvc)
 	libSvc := application.NewLibraryService(kSvc, docRepo, libRepo, storageAdapter, rabbitPub).WithQuotaChecker(qSvc)
+	tplSvc := application.NewTemplateService(wsRepo, tplRepo).WithQuotaChecker(qSvc)
+	attSvc := application.NewAttachmentService(kSvc, wsRepo, docRepo, tplRepo, storageAdapter, maxAttachmentBytes).WithQuotaChecker(qSvc)
+	exportSvc := application.NewExportService(wsRepo, kSvc, kRepo, docRepo, tplRepo, storageAdapter, infrastructure.NewExportRenderer())
+	shareSvc := application.NewShareService(wsRepo, kSvc, docRepo, shareRepo, storageAdapter)
+	webhookSvc := application.NewWebhookService(wsRepo, ecoRepo, ssrfValidator, secretCipher)
+	scheduleSvc := application.NewScheduleService(wsRepo, kSvc, docRepo, ecoRepo, ssrfValidator)
+
+	purgeCtx, purgeCancel := context.WithCancel(context.Background())
+	defer purgeCancel()
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-purgeCtx.Done():
+				return
+			case <-ticker.C:
+				runCtx, cancel := context.WithTimeout(purgeCtx, 2*time.Minute)
+				purged, purgeErr := prodSvc.PurgeExpiredTrash(runCtx)
+				cancel()
+				if purgeErr != nil {
+					logger.Warn("trash_purge_failed", "error", purgeErr)
+				} else if purged > 0 {
+					logger.Info("trash_purge_completed", "purged_documents", purged, "retention_days", trashRetentionDays)
+				}
+			}
+		}
+	}()
 
 	wsHandler := presentation.NewWorkspaceHandler(wsSvc, logger)
 	kHandler := presentation.NewKnowledgeHandler(kSvc, logger)
@@ -134,6 +201,10 @@ func main() {
 	capHandler := presentation.NewCaptureHandler(capSvc, logger)
 	libHandler := presentation.NewLibraryHandler(libSvc, logger)
 	qHandler := presentation.NewQuotaHandler(qSvc, logger)
+	tplHandler := presentation.NewTemplateHandler(tplSvc, attSvc, logger)
+	prodHandler := presentation.NewProductivityHandler(prodSvc, logger)
+	portHandler := presentation.NewPortabilityHandler(exportSvc, shareSvc, logger)
+	ecoHandler := presentation.NewEcosystemHandler(webhookSvc, scheduleSvc, logger)
 
 	checks := map[string]health.DependencyCheck{
 		"postgres": func(checkCtx context.Context) error {
@@ -151,6 +222,10 @@ func main() {
 		Capture:        capHandler,
 		Library:        libHandler,
 		Quota:          qHandler,
+		Template:       tplHandler,
+		Productivity:   prodHandler,
+		Portability:    portHandler,
+		Ecosystem:      ecoHandler,
 		AuditPublisher: auditPub,
 	}, logger)
 

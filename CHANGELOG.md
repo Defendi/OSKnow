@@ -5,6 +5,29 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.0.4] - 2026-12-23
+
+### Added
+
+#### Etapa 7 — Editor Avançado, Produtividade, Portabilidade e Ecossistema (`OSK-53`, `OSK-54`, `OSK-55`, `OSK-56`)
+- **Editor Avançado, Diff Visual, Templates e Drag & Drop (`OSK-53`):**
+  - Barra de ferramentas Markdown (`editor-toolbar.ts`) com atalhos de formatação e modo **Split View** (edição + pré-visualização lado a lado).
+  - Comparador visual de versões (`diff-view.ts`) destacando inclusões, remoções e linhas preservadas entre revisões imutáveis.
+  - **Templates de Notas** isolados por Workspace (`note_templates`, modal `templates-modal.ts` e serviço `template_service.go`) para criação rápida de documentos padronizados.
+  - Upload de anexos via **Drag & Drop** e botão na toolbar (`document_attachments`, `attachment_service.go`) com validação de *magic bytes* e armazenamento seguro.
+- **Produtividade: Command Palette, Favoritos, Recentes, Lixeira e Backlinks (`OSK-54`):**
+  - **Command Palette (`Ctrl+K` / `Cmd+K`)** (`command-palette-modal.ts`) unificando busca instantânea, navegação rápida e ações do Workspace.
+  - **Favoritos** (`user_document_favorites`) e **Documentos Recentes** (`user_document_recents`) por usuário e Workspace.
+  - **Lixeira com retenção de 30 dias** (`trash-modal.ts`, `TRASH_RETENTION_DAYS=30`) com restauração e expurgo definitivo controlado (`osknow.allow_hard_delete`).
+  - **Backlinks bidirecionais (`[[Título]]`)** (`backlink_parser.go`, `document_links`, `backlinks-panel.ts`) extraídos automaticamente ao salvar notas.
+- **Portabilidade, Exportação Multi-Escopo e Share Links Públicos (`OSK-55`):**
+  - **Exportação multi-escopo** (`export-modal.ts`, `export_service.go`) para documento, caderno ou Workspace nos formatos **Markdown (.md)**, **ZIP**, **PDF** (`pdf_renderer.go`) e **OneNote** (`export_onenote.go`).
+  - **Links públicos de compartilhamento (`/share/:token`)** (`document_share_links`, `share_service.go`, `share-modal.ts`, `public-share-view.ts`) em modo somente leitura com token armazenado em hash SHA-256, validade configurável e revogação imediata.
+- **Webhooks Genéricos, Recaptura Periódica de URLs e White-Label (`OSK-56`):**
+  - **Gestor de Webhooks genérico** (`webhooks`, `webhook_deliveries`, `webhook_service.go`, `webhooks_worker.py`, `webhooks-panel.ts`) com assinatura criptográfica **HMAC-SHA256**, cabeçalhos customizados, criptografia de segredo em repouso (`WEBHOOK_SECRET_ENCRYPTION_KEY`), proteção **anti-SSRF** (`ssrf.go` / `ssrf.py`) e histórico de entregas.
+  - **Recaptura periódica de URLs** (`document_url_schedules`, `schedule_service.go`, `url_recapture.py`) com agendamento diário, semanal ou mensal e criação de nova versão apenas quando há alteração de conteúdo.
+  - **White-Label e Flags de Autenticação (`GET /api/v1/config/public`)** (`public_config.go`, `public-config.ts`) expondo nome da aplicação, logos claro/escuro, favicon, rótulo corporativo, tema padrão e flags de autenticação sem expor segredos.
+
 ## [1.0.3] - 2026-12-23
 
 ### Added
