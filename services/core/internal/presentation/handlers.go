@@ -22,6 +22,7 @@ type WorkspaceUseCases interface {
 	DeleteWorkspace(ctx context.Context, actorUserID, workspaceID string) error
 	GetWorkspace(ctx context.Context, userID, workspaceID string) (*domain.Workspace, error)
 	ListMembers(ctx context.Context, userID, workspaceID string) ([]domain.WorkspaceMember, error)
+	AddMember(ctx context.Context, actorUserID, workspaceID, email, targetUserID, role string, isPlatformAdmin bool) (*domain.WorkspaceMember, error)
 	UpdateMemberRole(ctx context.Context, actorUserID, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error)
 	RemoveMember(ctx context.Context, actorUserID, workspaceID, targetUserID string) error
 	CreateInvitation(ctx context.Context, actorUserID, workspaceID, email, role string) (*domain.CreateInvitationResult, error)
@@ -172,6 +173,47 @@ func (h *WorkspaceHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+}
+
+type addMemberRequest struct {
+	Email  string `json:"email"`
+	UserID string `json:"user_id"`
+	Role   string `json:"role"`
+}
+
+// AddMember processa POST /api/v1/workspaces/{workspaceID}/members.
+func (h *WorkspaceHandler) AddMember(w http.ResponseWriter, r *http.Request) {
+	actorUserID := UserIDFromContext(r.Context())
+	workspaceID := r.PathValue("workspaceID")
+
+	var req addMemberRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "payload JSON inválido")
+		return
+	}
+
+	member, err := h.service.AddMember(
+		r.Context(),
+		actorUserID,
+		workspaceID,
+		req.Email,
+		req.UserID,
+		req.Role,
+		IsPlatformAdminFromContext(r.Context()),
+	)
+	if err != nil {
+		h.handleDomainError(w, r, err, "add_member")
+		return
+	}
+
+	h.logger.Info("workspace_member_added",
+		"actor_user_id", actorUserID,
+		"workspace_id", workspaceID,
+		"target_user_id", member.UserID,
+		"role", member.Role,
+		"correlation_id", CorrelationIDFromContext(r.Context()),
+	)
+	writeJSON(w, http.StatusCreated, map[string]any{"member": member})
 }
 
 // UpdateMemberRole processa PATCH /api/v1/workspaces/{workspaceID}/members/{memberUserID}.

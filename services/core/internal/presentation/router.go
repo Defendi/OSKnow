@@ -37,6 +37,7 @@ func NewRouter(checks map[string]health.DependencyCheck, handlers RouterHandlers
 			apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}", handlers.Workspace.UpdateWorkspace)
 			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}", handlers.Workspace.DeleteWorkspace)
 			apiMux.HandleFunc("GET /api/v1/workspaces/{workspaceID}/members", handlers.Workspace.ListMembers)
+			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/members", handlers.Workspace.AddMember)
 			apiMux.HandleFunc("PATCH /api/v1/workspaces/{workspaceID}/members/{memberUserID}", handlers.Workspace.UpdateMemberRole)
 			apiMux.HandleFunc("DELETE /api/v1/workspaces/{workspaceID}/members/{memberUserID}", handlers.Workspace.RemoveMember)
 			apiMux.HandleFunc("POST /api/v1/workspaces/{workspaceID}/invitations", handlers.Workspace.CreateInvitation)

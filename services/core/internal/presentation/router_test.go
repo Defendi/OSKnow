@@ -85,6 +85,10 @@ func (s *stubWorkspaceService) ListMembers(ctx context.Context, userID, workspac
 	return []domain.WorkspaceMember{}, nil
 }
 
+func (s *stubWorkspaceService) AddMember(_ context.Context, _, workspaceID, email, targetUserID, role string, _ bool) (*domain.WorkspaceMember, error) {
+	return &domain.WorkspaceMember{WorkspaceID: workspaceID, UserID: targetUserID, Email: email, Role: role}, nil
+}
+
 func (s *stubWorkspaceService) UpdateMemberRole(ctx context.Context, actorUserID, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error) {
 	if s.updateFn != nil {
 		return s.updateFn(ctx, actorUserID, workspaceID, targetUserID, newRole)

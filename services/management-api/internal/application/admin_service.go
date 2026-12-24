@@ -293,6 +293,14 @@ func (s *AdminService) GetWorkspaceImpact(ctx context.Context, workspaceID strin
 	return s.repo.GetWorkspaceImpact(ctx, workspaceID)
 }
 
+// ListWorkspaceMembers lista os usuários vinculados a um workspace específico.
+func (s *AdminService) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMemberItem, error) {
+	if !isUUID(workspaceID) {
+		return nil, fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+	}
+	return s.repo.ListWorkspaceMembers(ctx, workspaceID)
+}
+
 // DeleteWorkspace exclui um workspace exigindo confirmação exata do nome.
 func (s *AdminService) DeleteWorkspace(ctx context.Context, actorUserID, correlationID, workspaceID, confirmName string) error {
 	if !isUUID(workspaceID) {

@@ -5,6 +5,16 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/),
 e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.0.2] - 2026-12-23
+
+### Added
+
+#### Gestão de Vínculos de Usuários por Workspace (`OSK-52`)
+- **API Core (`services/core`):** novo endpoint `POST /api/v1/workspaces/{workspaceID}/members` para vinculação direta de usuários a um Workspace com definição de papel (`Administrador` ou `Membro`), somando-se às operações existentes de listagem, alteração de papel e remoção de membros.
+- **API Administrativa (`services/management-api`):** novo endpoint `GET /api/v1/admin/workspaces/{workspaceID}/members` protegido por RBAC global de Administrador da plataforma para consulta consolidada dos membros vinculados a qualquer Workspace.
+- **Modal Editar Workspaces (`web`):** nova seção de gestão de **Vínculos de Usuários** no modal **Editar Workspaces**, permitindo listar membros, vincular novos usuários, ajustar papéis e remover vínculos diretamente pelo menu de contexto do usuário.
+- **Painel Administrativo → Workspaces (`web`):** gestão integrada de **Vínculos de Usuários** por Workspace diretamente na aba **Workspaces** do painel administrativo, facilitando o controle de acesso a partir da visão de Workspaces globais.
+
 ## [1.0.1] - 2026-12-23
 
 ### Added

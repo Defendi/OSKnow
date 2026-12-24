@@ -292,10 +292,49 @@ describe('OSK-49 — Menu de Contexto, Perfil, Workspaces e Wiki de Ajuda', () =
       },
     ];
 
+    const membersList: Array<{
+      id: string;
+      workspace_id: string;
+      user_id: string;
+      email: string;
+      name: string;
+      role: string;
+    }> = [
+      {
+        id: 'm-1',
+        workspace_id: 'ws-1',
+        user_id: 'u-1',
+        email: 'user@osknow.dev',
+        name: 'User',
+        role: 'Administrador',
+      },
+    ];
+
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = init?.method ?? 'GET';
+      if (url === '/api/v1/workspaces/ws-1/members' && method === 'GET') {
+        return jsonResponse({ members: membersList });
+      }
+      if (url === '/api/v1/workspaces/ws-1/members' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { email: string; role: string };
+        const added = {
+          id: 'm-2',
+          workspace_id: 'ws-1',
+          user_id: 'u-2',
+          email: body.email,
+          name: 'Colega',
+          role: body.role,
+        };
+        membersList.push(added);
+        return jsonResponse({ member: added }, 201);
+      }
+      if (url === '/api/v1/workspaces/ws-1/members/u-2' && method === 'DELETE') {
+        const idx = membersList.findIndex((m) => m.user_id === 'u-2');
+        if (idx >= 0) membersList.splice(idx, 1);
+        return new Response(null, { status: 204 });
+      }
       if (url === '/api/v1/workspaces' && method === 'GET') {
         return jsonResponse({ workspaces: workspacesList });
       }
@@ -388,6 +427,32 @@ describe('OSK-49 — Menu de Contexto, Perfil, Workspaces e Wiki de Ajuda', () =
     await vi.waitFor(() => {
       expect(container.querySelector('[data-testid="ws-item-ws-2"]')).toBeNull();
       expect(container.querySelector('[data-testid="ws-item-ws-1"]')).not.toBeNull();
+    });
+
+    // Gerencia vínculos de usuários em ws-1 (adicionar por e-mail e remover)
+    container.querySelector<HTMLButtonElement>('[data-testid="ws-members-btn-ws-1"]')?.click();
+    const emailInput = await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="ws-members-panel"]')).not.toBeNull();
+      const input = container.querySelector<HTMLInputElement>(
+        '[data-testid="ws-member-email-input"]',
+      );
+      expect(input).not.toBeNull();
+      return input as HTMLInputElement;
+    });
+    emailInput.value = 'colega@osknow.dev';
+    emailInput.dispatchEvent(new Event('input'));
+    container.querySelector<HTMLButtonElement>('[data-testid="ws-member-add-btn"]')?.click();
+
+    const rmMemberBtn = await vi.waitFor(() => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="ws-member-remove-u-2"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    rmMemberBtn.click();
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="ws-member-remove-u-2"]')).toBeNull();
     });
   });
 

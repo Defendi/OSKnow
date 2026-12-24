@@ -156,6 +156,37 @@ func (m *memWorkspaceRepo) ListMembers(_ context.Context, workspaceID string) ([
 	return out, nil
 }
 
+func (m *memWorkspaceRepo) AddMemberByEmailOrID(_ context.Context, workspaceID, email, targetUserID, role string) (*domain.WorkspaceMember, error) {
+	uid := targetUserID
+	if uid == "" {
+		for k, uEmail := range m.usersEmail {
+			if strings.EqualFold(uEmail, email) {
+				uid = k
+				break
+			}
+		}
+	}
+	uEmail, ok := m.usersEmail[uid]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	if m.members[workspaceID] == nil {
+		m.members[workspaceID] = make(map[string]domain.WorkspaceMember)
+	}
+	if _, exists := m.members[workspaceID][uid]; exists {
+		return nil, domain.ErrConflict
+	}
+	mem := domain.WorkspaceMember{
+		ID:          "mem-" + uid,
+		WorkspaceID: workspaceID,
+		UserID:      uid,
+		Email:       uEmail,
+		Role:        role,
+	}
+	m.members[workspaceID][uid] = mem
+	return &mem, nil
+}
+
 func (m *memWorkspaceRepo) UpdateMemberRole(_ context.Context, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error) {
 	wsMembers := m.members[workspaceID]
 	target, ok := wsMembers[targetUserID]
@@ -418,5 +449,40 @@ func TestWorkspaceService_UpdateAndDeleteWorkspace_ProtectsLastWorkspace(t *test
 	}
 	if _, exists := repo.workspaces[ws1.ID]; exists {
 		t.Fatal("workspace 1 deveria ter sido removido")
+	}
+}
+
+func TestWorkspaceService_AddMember_ByEmailConflictAndNotFound(t *testing.T) {
+	repo := newMemRepo()
+	repo.usersEmail[testUserOtherID] = "novo@osknow.dev"
+
+	svc := NewWorkspaceService(repo, &stubTokenGen{})
+	ws, err := svc.CreateWorkspace(context.Background(), testUserAdminID, "Equipe Multi")
+	if err != nil {
+		t.Fatalf("erro ao criar workspace: %v", err)
+	}
+
+	// Usuário inexistente -> 404 ErrNotFound
+	if _, err := svc.AddMember(context.Background(), testUserAdminID, ws.ID, "naoexiste@osknow.dev", "", "member", false); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("esperava ErrNotFound para e-mail inexistente, obtido %v", err)
+	}
+
+	// Adiciona com sucesso aceitando alias "member" -> "Membro"
+	mem, err := svc.AddMember(context.Background(), testUserAdminID, ws.ID, "novo@osknow.dev", "", "member", false)
+	if err != nil {
+		t.Fatalf("erro inesperado ao adicionar membro: %v", err)
+	}
+	if mem.Role != domain.RoleMember || mem.UserID != testUserOtherID {
+		t.Fatalf("membro inesperado: %+v", mem)
+	}
+
+	// Duplicata -> 409 ErrConflict
+	if _, err := svc.AddMember(context.Background(), testUserAdminID, ws.ID, "novo@osknow.dev", "", "admin", false); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("esperava ErrConflict para membro duplicado, obtido %v", err)
+	}
+
+	// Membro comum não pode adicionar terceiros -> 403 ErrForbidden
+	if _, err := svc.AddMember(context.Background(), testUserOtherID, ws.ID, "admin@osknow.dev", "", "member", false); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("esperava ErrForbidden para membro comum, obtido %v", err)
 	}
 }

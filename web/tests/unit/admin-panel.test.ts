@@ -237,6 +237,29 @@ describe('Painel Administrativo e Segregação RBAC (OSK-51)', () => {
           warning: 'workspace ficou acima de 100% da cota (somente leitura/exclusão)',
         });
       }
+      if (
+        url === '/api/v1/admin/workspaces/ws-1/members' &&
+        (!init?.method || init.method === 'GET')
+      ) {
+        return jsonResponse({
+          members: [
+            {
+              user_id: 'u-admin',
+              name: 'Admin GoTryx',
+              email: 'admin@gotryx.local',
+              role: 'Administrador',
+              created_at: '2026-12-01T00:00:00Z',
+            },
+            ...userMemberships.map((m) => ({
+              user_id: 'u-cliente',
+              name: 'Cliente',
+              email: 'cliente@gotryx.local',
+              role: m.role,
+              created_at: m.created_at,
+            })),
+          ],
+        });
+      }
       if (url.startsWith('/api/v1/admin/workspaces') && (!init?.method || init.method === 'GET')) {
         return jsonResponse({
           workspaces: [
@@ -421,10 +444,32 @@ describe('Painel Administrativo e Segregação RBAC (OSK-51)', () => {
       expect(quotaLimit).toBe(2);
     });
 
-    // Aba 3: Workspaces
+    // Aba 3: Workspaces + Vínculos por Workspace
     container.querySelector<HTMLButtonElement>('[data-testid="admin-tab-workspaces"]')?.click();
-    await vi.waitFor(() => {
+    const wsMembersBtn = await vi.waitFor(() => {
       expect(container.querySelector('[data-testid="admin-workspace-create-btn"]')).not.toBeNull();
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="admin-workspace-members-btn-ws-1"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    wsMembersBtn.click();
+    const addWsMemberBtn = await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="admin-workspace-members-panel"]'),
+      ).not.toBeNull();
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="admin-ws-member-add-btn"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn as HTMLButtonElement;
+    });
+    addWsMemberBtn.click();
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="admin-ws-member-remove-u-cliente"]'),
+      ).not.toBeNull();
     });
 
     // Aba 4: Conexões API/MCP

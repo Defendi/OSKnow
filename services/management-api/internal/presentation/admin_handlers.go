@@ -272,6 +272,17 @@ func (h *AdminHandler) GetWorkspaceImpact(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, imp)
 }
 
+// ListWorkspaceMembers processa GET /api/v1/admin/workspaces/{workspaceID}/members.
+func (h *AdminHandler) ListWorkspaceMembers(w http.ResponseWriter, r *http.Request) {
+	workspaceID := r.PathValue("workspaceID")
+	members, err := h.service.ListWorkspaceMembers(r.Context(), workspaceID)
+	if err != nil {
+		handleAdminError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+}
+
 type deleteWorkspaceRequest struct {
 	ConfirmName string `json:"confirm_name"`
 }

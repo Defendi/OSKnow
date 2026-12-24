@@ -139,6 +139,10 @@ func (r *stubAdminRepo) GetWorkspaceImpact(_ context.Context, _ string) (*domain
 	return r.impact, nil
 }
 
+func (r *stubAdminRepo) ListWorkspaceMembers(_ context.Context, _ string) ([]domain.WorkspaceMemberItem, error) {
+	return []domain.WorkspaceMemberItem{{UserID: testUserID, Name: "Cliente", Email: "cliente@gotryx.local", Role: "Membro"}}, nil
+}
+
 func (r *stubAdminRepo) DeleteWorkspace(_ context.Context, wsID string) error {
 	r.deletedWSID = wsID
 	return nil

@@ -40,6 +40,7 @@ type WorkspaceRepository interface {
 	GetWorkspaceForMember(ctx context.Context, workspaceID, userID string) (*Workspace, error)
 	GetMembership(ctx context.Context, workspaceID, userID string) (*WorkspaceMember, error)
 	ListMembers(ctx context.Context, workspaceID string) ([]WorkspaceMember, error)
+	AddMemberByEmailOrID(ctx context.Context, workspaceID, email, targetUserID, role string) (*WorkspaceMember, error)
 	UpdateMemberRole(ctx context.Context, workspaceID, targetUserID, newRole string) (*WorkspaceMember, error)
 	RemoveMember(ctx context.Context, workspaceID, targetUserID string) error
 	CreateInvitation(ctx context.Context, params CreateInvitationParams) (*Invitation, error)

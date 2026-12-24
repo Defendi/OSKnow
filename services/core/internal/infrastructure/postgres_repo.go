@@ -329,6 +329,60 @@ func (r *PostgresWorkspaceRepository) ListMembers(ctx context.Context, workspace
 	return members, nil
 }
 
+// AddMemberByEmailOrID vincula um usuário existente (por e-mail ou ID) ao workspace.
+func (r *PostgresWorkspaceRepository) AddMemberByEmailOrID(ctx context.Context, workspaceID, email, targetUserID, role string) (*domain.WorkspaceMember, error) {
+	var uid, uEmail, uName string
+	var err error
+	if strings.TrimSpace(targetUserID) != "" {
+		err = r.pool.QueryRow(ctx, `
+			SELECT id::text, email, name
+			FROM users
+			WHERE id = $1
+		`, strings.TrimSpace(targetUserID)).Scan(&uid, &uEmail, &uName)
+	} else {
+		err = r.pool.QueryRow(ctx, `
+			SELECT id::text, email, name
+			FROM users
+			WHERE LOWER(email) = LOWER($1)
+		`, strings.TrimSpace(email)).Scan(&uid, &uEmail, &uName)
+	}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: usuário não encontrado", domain.ErrNotFound)
+		}
+		return nil, fmt.Errorf("erro ao localizar usuário: %w", err)
+	}
+
+	var m domain.WorkspaceMember
+	err = r.pool.QueryRow(ctx, `
+		INSERT INTO workspace_members (workspace_id, user_id, role)
+		VALUES ($1, $2, $3)
+		RETURNING id::text, workspace_id::text, user_id::text, role, created_at, updated_at
+	`, workspaceID, uid, role).Scan(
+		&m.ID,
+		&m.WorkspaceID,
+		&m.UserID,
+		&m.Role,
+		&m.CreatedAt,
+		&m.UpdatedAt,
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch pgErr.Code {
+			case "23505":
+				return nil, fmt.Errorf("%w: usuário já vinculado a este workspace", domain.ErrConflict)
+			case "23503":
+				return nil, domain.ErrNotFound
+			}
+		}
+		return nil, fmt.Errorf("erro ao adicionar membro ao workspace: %w", err)
+	}
+	m.Email = uEmail
+	m.Name = uName
+	return &m, nil
+}
+
 // UpdateMemberRole altera o papel de um membro usando lock transacional para proteger o último Administrador.
 func (r *PostgresWorkspaceRepository) UpdateMemberRole(ctx context.Context, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error) {
 	tx, err := r.pool.Begin(ctx)

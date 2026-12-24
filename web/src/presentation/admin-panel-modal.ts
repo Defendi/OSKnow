@@ -3,6 +3,7 @@ import type {
   AdminQuotaItem,
   AdminUser,
   AdminWorkspace,
+  AdminWorkspaceMember,
   UsabilityAnalytics,
   UserWorkspaceMembership,
   WorkspaceImpact,
@@ -40,6 +41,8 @@ export interface AdminPanelState {
   deleteTargetWorkspace: AdminWorkspace | null;
   deleteTargetImpact: WorkspaceImpact | null;
   deleteConfirmInput: string;
+  selectedWorkspaceForMembers: AdminWorkspace | null;
+  selectedWorkspaceMembers: AdminWorkspaceMember[];
 
   // Módulo 4: Conexões API/MCP
   connections: AdminConnection[];
@@ -87,6 +90,8 @@ export function createInitialAdminPanelState(): AdminPanelState {
     deleteTargetWorkspace: null,
     deleteTargetImpact: null,
     deleteConfirmInput: '',
+    selectedWorkspaceForMembers: null,
+    selectedWorkspaceMembers: [],
 
     connections: [],
     connectionsType: '',
@@ -762,6 +767,10 @@ function buildWorkspacesTab(
   topRow.appendChild(createBtn);
   wrap.appendChild(topRow);
 
+  if (state.selectedWorkspaceForMembers) {
+    wrap.appendChild(buildAdminWorkspaceMembersPanel(api, state, onLoadTab, onRender));
+  }
+
   if (state.showCreateWorkspaceForm) {
     const form = document.createElement('form');
     form.className = 'admin-subpanel';
@@ -841,6 +850,33 @@ function buildWorkspacesTab(
     tdActions.style.display = 'flex';
     tdActions.style.gap = '0.35rem';
 
+    const isWsMembersSelected = state.selectedWorkspaceForMembers?.id === ws.id;
+    const membersBtn = document.createElement('button');
+    membersBtn.type = 'button';
+    membersBtn.className = `btn btn-sm ${isWsMembersSelected ? 'btn-primary' : 'btn-secondary'}`;
+    membersBtn.setAttribute('data-testid', `admin-workspace-members-btn-${ws.id}`);
+    membersBtn.textContent = isWsMembersSelected ? 'Vínculos ✓' : 'Vínculos';
+    membersBtn.addEventListener('click', async () => {
+      try {
+        state.error = null;
+        state.feedback = null;
+        state.selectedWorkspaceForMembers = ws;
+        const [members, allUsersRes] = await Promise.all([
+          api.listAdminWorkspaceMembers(ws.id),
+          state.users.length > 0
+            ? Promise.resolve({ users: state.users, total: state.usersTotal })
+            : api.listAdminUsers({ limit: 200 }),
+        ]);
+        state.selectedWorkspaceMembers = members;
+        state.users = allUsersRes.users;
+        state.usersTotal = allUsersRes.total;
+        onRender();
+      } catch (err) {
+        state.error = extractErrorMessage(err);
+        onRender();
+      }
+    });
+
     const toggleStatusBtn = document.createElement('button');
     toggleStatusBtn.type = 'button';
     toggleStatusBtn.className = 'btn btn-secondary btn-sm';
@@ -875,7 +911,7 @@ function buildWorkspacesTab(
       }
     });
 
-    tdActions.append(toggleStatusBtn, delBtn);
+    tdActions.append(membersBtn, toggleStatusBtn, delBtn);
     tr.append(tdName, tdStatus, tdMembers, tdDocs, tdActions);
     tbody.appendChild(tr);
   }
@@ -949,6 +985,189 @@ function buildWorkspacesTab(
   }
 
   return wrap;
+}
+
+function buildAdminWorkspaceMembersPanel(
+  api: ApiClient,
+  state: AdminPanelState,
+  onLoadTab: (tab: AdminPanelTab) => Promise<void>,
+  onRender: () => void,
+): HTMLElement {
+  const targetWs = state.selectedWorkspaceForMembers;
+  const panel = document.createElement('div');
+  panel.className = 'admin-subpanel';
+  panel.style.borderColor = 'var(--accent)';
+  panel.setAttribute('data-testid', 'admin-workspace-members-panel');
+
+  if (!targetWs) {
+    return panel;
+  }
+
+  const headerRow = document.createElement('div');
+  headerRow.style.display = 'flex';
+  headerRow.style.justifyContent = 'space-between';
+  headerRow.style.alignItems = 'center';
+  headerRow.style.gap = '0.5rem';
+
+  const ph = document.createElement('h4');
+  ph.style.margin = '0';
+  ph.textContent = `Vínculos de Usuários — ${targetWs.name}`;
+
+  const closePanelBtn = document.createElement('button');
+  closePanelBtn.type = 'button';
+  closePanelBtn.className = 'btn btn-ghost btn-sm';
+  closePanelBtn.textContent = 'Fechar';
+  closePanelBtn.addEventListener('click', () => {
+    state.selectedWorkspaceForMembers = null;
+    state.selectedWorkspaceMembers = [];
+    onRender();
+  });
+
+  headerRow.append(ph, closePanelBtn);
+  panel.appendChild(headerRow);
+
+  if (state.selectedWorkspaceMembers.length === 0) {
+    const empty = document.createElement('p');
+    empty.style.margin = '0.25rem 0';
+    empty.style.color = 'var(--text-secondary)';
+    empty.textContent = 'Nenhum usuário vinculado a este workspace.';
+    panel.appendChild(empty);
+  } else {
+    for (const m of state.selectedWorkspaceMembers) {
+      const row = document.createElement('div');
+      row.className = 'admin-membership-row';
+
+      const userInfo = document.createElement('div');
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = m.name || m.email;
+      userInfo.appendChild(nameEl);
+      if (m.name && m.email) {
+        const emailEl = document.createElement('span');
+        emailEl.className = 'mono';
+        emailEl.style.marginLeft = '0.4rem';
+        emailEl.style.fontSize = '0.78rem';
+        emailEl.style.color = 'var(--text-secondary)';
+        emailEl.textContent = m.email;
+        userInfo.appendChild(emailEl);
+      }
+
+      const controls = document.createElement('div');
+      controls.style.display = 'flex';
+      controls.style.gap = '0.4rem';
+      controls.style.alignItems = 'center';
+
+      const roleSel = document.createElement('select');
+      roleSel.className = 'form-input';
+      roleSel.style.width = 'auto';
+      roleSel.setAttribute('data-testid', `admin-ws-member-role-${m.user_id}`);
+      const roleOpts: ReadonlyArray<readonly ['Membro' | 'Administrador', string]> = [
+        ['Membro', 'Membro'],
+        ['Administrador', 'Administrador'],
+      ];
+      for (const [val, text] of roleOpts) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = m.role === val;
+        roleSel.appendChild(opt);
+      }
+      roleSel.addEventListener('change', async () => {
+        try {
+          state.error = null;
+          const nextRole = roleSel.value as 'Administrador' | 'Membro';
+          await api.updateAdminUserWorkspaceRole(m.user_id, targetWs.id, nextRole);
+          state.selectedWorkspaceMembers = await api.listAdminWorkspaceMembers(targetWs.id);
+          state.feedback = `Papel de ${m.name || m.email} atualizado para ${nextRole}.`;
+          onRender();
+        } catch (err) {
+          state.error = extractErrorMessage(err);
+          onRender();
+        }
+      });
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn btn-danger btn-sm';
+      rmBtn.setAttribute('data-testid', `admin-ws-member-remove-${m.user_id}`);
+      rmBtn.textContent = 'Remover';
+      rmBtn.addEventListener('click', async () => {
+        try {
+          state.error = null;
+          await api.removeAdminUserWorkspace(m.user_id, targetWs.id, false);
+          state.selectedWorkspaceMembers = await api.listAdminWorkspaceMembers(targetWs.id);
+          state.feedback = `Vínculo de ${m.name || m.email} removido.`;
+          await onLoadTab('workspaces');
+        } catch (err) {
+          state.error = extractErrorMessage(err);
+          onRender();
+        }
+      });
+
+      controls.append(roleSel, rmBtn);
+      row.append(userInfo, controls);
+      panel.appendChild(row);
+    }
+  }
+
+  const existingUserIds = new Set(state.selectedWorkspaceMembers.map((m) => m.user_id));
+  const availableUsers = state.users.filter((u) => !existingUserIds.has(u.id));
+
+  if (availableUsers.length > 0) {
+    const addForm = document.createElement('form');
+    addForm.className = 'admin-filters-row';
+    addForm.style.marginTop = '0.35rem';
+
+    const userSelect = document.createElement('select');
+    userSelect.className = 'form-input';
+    userSelect.setAttribute('data-testid', 'admin-ws-member-user-select');
+    for (const u of availableUsers) {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      opt.textContent = u.name ? `${u.name} (${u.email})` : u.email;
+      userSelect.appendChild(opt);
+    }
+
+    const roleSelect = document.createElement('select');
+    roleSelect.className = 'form-input';
+    roleSelect.setAttribute('data-testid', 'admin-ws-member-role-select');
+    const addRoleOpts: ReadonlyArray<readonly ['Membro' | 'Administrador', string]> = [
+      ['Membro', 'Membro'],
+      ['Administrador', 'Administrador'],
+    ];
+    for (const [val, text] of addRoleOpts) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = text;
+      roleSelect.appendChild(opt);
+    }
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'submit';
+    addBtn.className = 'btn btn-primary btn-sm';
+    addBtn.setAttribute('data-testid', 'admin-ws-member-add-btn');
+    addBtn.textContent = '+ Vincular Usuário';
+
+    addForm.append(userSelect, roleSelect, addBtn);
+    addForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const uid = userSelect.value;
+      const role = roleSelect.value as 'Administrador' | 'Membro';
+      if (!uid) return;
+      try {
+        state.error = null;
+        await api.addAdminUserWorkspace(uid, targetWs.id, role);
+        state.selectedWorkspaceMembers = await api.listAdminWorkspaceMembers(targetWs.id);
+        state.feedback = 'Usuário vinculado ao workspace com sucesso.';
+        await onLoadTab('workspaces');
+      } catch (err) {
+        state.error = extractErrorMessage(err);
+        onRender();
+      }
+    });
+    panel.appendChild(addForm);
+  }
+
+  return panel;
 }
 
 function buildConnectionsTab(

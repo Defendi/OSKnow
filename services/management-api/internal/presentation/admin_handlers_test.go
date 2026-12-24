@@ -93,6 +93,10 @@ func (m *mockAdminRepo) GetWorkspaceImpact(_ context.Context, wsID string) (*dom
 	return &domain.WorkspaceImpact{WorkspaceID: wsID, WorkspaceName: "WS", DocumentsCount: 2, MembersCount: 1}, nil
 }
 
+func (m *mockAdminRepo) ListWorkspaceMembers(_ context.Context, _ string) ([]domain.WorkspaceMemberItem, error) {
+	return []domain.WorkspaceMemberItem{{UserID: hdlUserID, Name: "Cliente", Email: "cliente@gotryx.local", Role: "Membro"}}, nil
+}
+
 func (m *mockAdminRepo) DeleteWorkspace(_ context.Context, _ string) error { return nil }
 
 func (m *mockAdminRepo) ListConnections(_ context.Context, _ domain.ListConnectionsFilter) ([]domain.AdminConnection, error) {
@@ -193,6 +197,14 @@ func TestAdminHandlers_RBACAndAllFiveModules(t *testing.T) {
 	router.ServeHTTP(recSuspend, reqSuspend)
 	if recSuspend.Code != http.StatusOK {
 		t.Fatalf("PATCH status falhou: %d", recSuspend.Code)
+	}
+
+	reqMembers := httptest.NewRequest(http.MethodGet, "/api/v1/admin/workspaces/"+hdlWSID+"/members", nil)
+	reqMembers.Header.Set("X-User-ID", hdlAdminID)
+	recMembers := httptest.NewRecorder()
+	router.ServeHTTP(recMembers, reqMembers)
+	if recMembers.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/admin/workspaces/{id}/members falhou: %d %s", recMembers.Code, recMembers.Body.String())
 	}
 
 	reqDelWrong := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/workspaces/"+hdlWSID, bytes.NewBufferString(`{"confirm_name":"Outro"}`))

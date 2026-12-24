@@ -472,6 +472,27 @@ export const WorkspaceImpactSchema = z.object({
 });
 export type WorkspaceImpact = z.infer<typeof WorkspaceImpactSchema>;
 
+export const WorkspaceMemberSchema = z.object({
+  id: z.string().optional().default(''),
+  workspace_id: z.string().optional().default(''),
+  user_id: z.string(),
+  email: z.string().optional().default(''),
+  name: z.string().optional().default(''),
+  role: z.string(),
+  created_at: z.string().optional().default(''),
+  updated_at: z.string().optional().default(''),
+});
+export type WorkspaceMember = z.infer<typeof WorkspaceMemberSchema>;
+
+export const AdminWorkspaceMemberSchema = z.object({
+  user_id: z.string(),
+  name: z.string().optional().default(''),
+  email: z.string(),
+  role: z.string(),
+  created_at: z.string().optional().default(''),
+});
+export type AdminWorkspaceMember = z.infer<typeof AdminWorkspaceMemberSchema>;
+
 export const AdminConnectionSchema = z.object({
   id: z.string(),
   type: z.enum(['api_key', 'mcp_token']),

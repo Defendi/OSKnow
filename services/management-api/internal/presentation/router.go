@@ -89,6 +89,7 @@ func NewRouter(checks map[string]health.DependencyCheck, aggregator *application
 		mux.Handle("PATCH /api/v1/admin/workspaces/{workspaceID}", guard(h.UpdateWorkspace))
 		mux.Handle("PATCH /api/v1/admin/workspaces/{workspaceID}/status", guard(h.UpdateWorkspaceStatus))
 		mux.Handle("GET /api/v1/admin/workspaces/{workspaceID}/impact", guard(h.GetWorkspaceImpact))
+		mux.Handle("GET /api/v1/admin/workspaces/{workspaceID}/members", guard(h.ListWorkspaceMembers))
 		mux.Handle("DELETE /api/v1/admin/workspaces/{workspaceID}", guard(h.DeleteWorkspace))
 
 		// Módulo 4: Conexões API/MCP

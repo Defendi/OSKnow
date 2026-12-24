@@ -771,6 +771,42 @@ func (r *PostgresAdminRepository) GetWorkspaceImpact(ctx context.Context, worksp
 	return &imp, nil
 }
 
+// ListWorkspaceMembers lista todos os usuários vinculados a um workspace específico.
+func (r *PostgresAdminRepository) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]domain.WorkspaceMemberItem, error) {
+	var exists bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1)`, workspaceID).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("erro ao verificar workspace: %w", err)
+	}
+	if !exists {
+		return nil, domain.ErrNotFound
+	}
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT wm.user_id::text, u.name, u.email, wm.role, wm.created_at
+		FROM workspace_members wm
+		INNER JOIN users u ON u.id = wm.user_id
+		WHERE wm.workspace_id = $1
+		ORDER BY wm.created_at ASC
+	`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao listar membros do workspace: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]domain.WorkspaceMemberItem, 0)
+	for rows.Next() {
+		var item domain.WorkspaceMemberItem
+		if err := rows.Scan(&item.UserID, &item.Name, &item.Email, &item.Role, &item.CreatedAt); err != nil {
+			return nil, fmt.Errorf("erro ao ler membro do workspace: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("erro ao iterar membros do workspace: %w", err)
+	}
+	return items, nil
+}
+
 // DeleteWorkspace exclui definitivamente o workspace (e suas dependências em cascata).
 func (r *PostgresAdminRepository) DeleteWorkspace(ctx context.Context, workspaceID string) error {
 	tag, err := r.pool.Exec(ctx, `DELETE FROM workspaces WHERE id = $1`, workspaceID)

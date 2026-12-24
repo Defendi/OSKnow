@@ -12,6 +12,8 @@ import {
   AdminUserListSchema,
   AdminUserSchema,
   type AdminWorkspace,
+  type AdminWorkspaceMember,
+  AdminWorkspaceMemberSchema,
   AdminWorkspaceSchema,
   type AuthProviders,
   AuthProvidersSchema,
@@ -68,6 +70,8 @@ import {
   type Workspace,
   type WorkspaceImpact,
   WorkspaceImpactSchema,
+  type WorkspaceMember,
+  WorkspaceMemberSchema,
   type WorkspaceQuota,
   WorkspaceQuotaSchema,
   WorkspaceSchema,
@@ -1054,6 +1058,71 @@ export class ApiClient {
     return this.request(
       `/api/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/impact`,
       WorkspaceImpactSchema,
+    );
+  }
+
+  public async listAdminWorkspaceMembers(workspaceId: string): Promise<AdminWorkspaceMember[]> {
+    const res = await this.request(
+      `/api/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/members`,
+      z.object({
+        members: z
+          .array(AdminWorkspaceMemberSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.members;
+  }
+
+  public async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members`,
+      z.object({
+        members: z
+          .array(WorkspaceMemberSchema)
+          .nullable()
+          .transform((v) => v ?? []),
+      }),
+    );
+    return res.members;
+  }
+
+  public async addWorkspaceMember(
+    workspaceId: string,
+    email: string,
+    role: 'Administrador' | 'Membro',
+  ): Promise<WorkspaceMember> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members`,
+      z.object({ member: WorkspaceMemberSchema }),
+      {
+        method: 'POST',
+        body: JSON.stringify({ email, role }),
+      },
+    );
+    return res.member;
+  }
+
+  public async updateWorkspaceMemberRole(
+    workspaceId: string,
+    memberUserId: string,
+    role: 'Administrador' | 'Membro',
+  ): Promise<WorkspaceMember> {
+    const res = await this.request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberUserId)}`,
+      z.object({ member: WorkspaceMemberSchema }),
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      },
+    );
+    return res.member;
+  }
+
+  public removeWorkspaceMember(workspaceId: string, memberUserId: string): Promise<void> {
+    return this.requestVoid(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberUserId)}`,
+      { method: 'DELETE' },
     );
   }
 

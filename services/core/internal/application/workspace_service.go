@@ -161,6 +161,53 @@ func (s *WorkspaceService) ListMembers(ctx context.Context, userID, workspaceID 
 	return s.repo.ListMembers(ctx, workspaceID)
 }
 
+// NormalizeRole converte aliases (admin/member) para os papéis canônicos Administrador/Membro.
+func NormalizeRole(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "administrador", "admin":
+		return domain.RoleAdministrator, true
+	case "membro", "member":
+		return domain.RoleMember, true
+	default:
+		return "", false
+	}
+}
+
+// AddMember adiciona um usuário existente (por e-mail ou user_id) ao workspace.
+func (s *WorkspaceService) AddMember(ctx context.Context, actorUserID, workspaceID, email, targetUserID, role string, isPlatformAdmin bool) (*domain.WorkspaceMember, error) {
+	if !IsValidUUID(actorUserID) {
+		return nil, fmt.Errorf("%w: user_id inválido", domain.ErrUnauthorized)
+	}
+	if !IsValidUUID(workspaceID) {
+		return nil, fmt.Errorf("%w: workspace_id inválido", domain.ErrValidation)
+	}
+	canonicalRole, ok := NormalizeRole(role)
+	if !ok {
+		return nil, fmt.Errorf("%w: papel deve ser Administrador ou Membro", domain.ErrValidation)
+	}
+
+	trimmedUID := strings.TrimSpace(targetUserID)
+	trimmedEmail := strings.TrimSpace(email)
+	if trimmedUID != "" {
+		if !IsValidUUID(trimmedUID) {
+			return nil, fmt.Errorf("%w: user_id alvo inválido", domain.ErrValidation)
+		}
+	} else {
+		normEmail, validEmail := normalizeAndValidateEmail(trimmedEmail)
+		if !validEmail {
+			return nil, fmt.Errorf("%w: informe um e-mail válido", domain.ErrValidation)
+		}
+		trimmedEmail = normEmail
+	}
+
+	if !isPlatformAdmin {
+		if err := s.requireAdmin(ctx, workspaceID, actorUserID); err != nil {
+			return nil, err
+		}
+	}
+	return s.repo.AddMemberByEmailOrID(ctx, workspaceID, trimmedEmail, trimmedUID, canonicalRole)
+}
+
 // UpdateMemberRole altera o papel de um membro, exigindo que o solicitante seja Administrador.
 func (s *WorkspaceService) UpdateMemberRole(ctx context.Context, actorUserID, workspaceID, targetUserID, newRole string) (*domain.WorkspaceMember, error) {
 	if !IsValidUUID(actorUserID) {
@@ -169,14 +216,15 @@ func (s *WorkspaceService) UpdateMemberRole(ctx context.Context, actorUserID, wo
 	if !IsValidUUID(workspaceID) || !IsValidUUID(targetUserID) {
 		return nil, fmt.Errorf("%w: identificador inválido", domain.ErrValidation)
 	}
-	if !domain.IsValidRole(newRole) {
+	canonicalRole, ok := NormalizeRole(newRole)
+	if !ok {
 		return nil, fmt.Errorf("%w: papel deve ser Administrador ou Membro", domain.ErrValidation)
 	}
 
 	if err := s.requireAdmin(ctx, workspaceID, actorUserID); err != nil {
 		return nil, err
 	}
-	return s.repo.UpdateMemberRole(ctx, workspaceID, targetUserID, newRole)
+	return s.repo.UpdateMemberRole(ctx, workspaceID, targetUserID, canonicalRole)
 }
 
 // RemoveMember remove um membro do workspace, exigindo Administrador e preservando o último Administrador.

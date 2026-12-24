@@ -129,6 +129,15 @@ type UpdateAdminWorkspaceInput struct {
 	Status       *string `json:"status,omitempty"`
 }
 
+// WorkspaceMemberItem representa um usuário vinculado a um workspace na visão administrativa.
+type WorkspaceMemberItem struct {
+	UserID    string    `json:"user_id"`
+	Name      string    `json:"name"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // WorkspaceImpact resume o impacto da exclusão de um workspace.
 type WorkspaceImpact struct {
 	WorkspaceID          string `json:"workspace_id"`
@@ -297,6 +306,7 @@ type AdminRepository interface {
 	UpdateWorkspace(ctx context.Context, workspaceID string, input UpdateAdminWorkspaceInput) (*AdminWorkspace, error)
 	UpdateWorkspaceStatus(ctx context.Context, workspaceID, status string) (*AdminWorkspace, error)
 	GetWorkspaceImpact(ctx context.Context, workspaceID string) (*WorkspaceImpact, error)
+	ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]WorkspaceMemberItem, error)
 	DeleteWorkspace(ctx context.Context, workspaceID string) error
 
 	// Módulo 4: Conexões API/MCP
